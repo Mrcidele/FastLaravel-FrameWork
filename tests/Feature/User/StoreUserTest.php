@@ -4,14 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\Feature\User;
 
+use App\Events\User\UserRegistered;
+use App\Listeners\User\SendWelcomeNotificationListener;
 use App\Models\User;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Mockery;
+use Psr\Log\LoggerInterface;
 use Tests\TestCase;
 
 final class StoreUserTest extends TestCase
@@ -120,5 +125,59 @@ final class StoreUserTest extends TestCase
             ]);
 
         $this->assertDatabaseCount('users', 0);
+    }
+
+    public function test_welcome_listener_is_registered_exactly_once(): void
+    {
+        $listeners = Event::getRawListeners()[UserRegistered::class] ?? [];
+
+        $this->assertSame([SendWelcomeNotificationListener::class], $listeners);
+    }
+
+    public function test_welcome_listener_runs_only_once_for_the_same_user(): void
+    {
+        $user = User::factory()->create();
+        $event = new UserRegistered($user);
+
+        $logger = Mockery::mock(LoggerInterface::class);
+        $logger->shouldReceive('info')
+            ->once()
+            ->with('welcome_notification_dispatched', ['user_id' => $user->id]);
+
+        // Duas instâncias distintas simulam duas entregas do mesmo job na fila.
+        $cache = $this->app->make(CacheRepository::class);
+        (new SendWelcomeNotificationListener($cache, $logger))->handle($event);
+        (new SendWelcomeNotificationListener($cache, $logger))->handle($event);
+    }
+
+    public function test_registration_triggers_welcome_listener(): void
+    {
+        $response = $this->postJson(route('api.v1.users.store'), $this->validPayload())->assertCreated();
+
+        $userId = $response->json('data.id');
+        $this->assertIsInt($userId);
+        $this->assertFalse(Cache::lock("welcome_sent:{$userId}", 10)->get(), 'Marcador de idempotência deveria existir.');
+    }
+
+    public function test_responses_include_security_headers(): void
+    {
+        $expected = [
+            'X-Content-Type-Options' => 'nosniff',
+            'X-Frame-Options' => 'DENY',
+            'Referrer-Policy' => 'strict-origin-when-cross-origin',
+            'Permissions-Policy' => 'geolocation=(), microphone=(), camera=()',
+        ];
+
+        $responses = [
+            $this->postJson(route('api.v1.users.store'), $this->validPayload())->assertCreated(),
+            $this->postJson(route('api.v1.users.store'), [])->assertUnprocessable(),
+            $this->get('/')->assertOk(),
+        ];
+
+        foreach ($responses as $response) {
+            foreach ($expected as $header => $value) {
+                $response->assertHeader($header, $value);
+            }
+        }
     }
 }
