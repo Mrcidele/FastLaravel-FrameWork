@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\Finance\CurrencyMismatchException;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\InsufficientFundsException;
 use App\Exceptions\Finance\WalletNotFoundException;
@@ -35,7 +36,7 @@ return Application::configure(basePath: dirname(__DIR__))
             JsonResponse::HTTP_CONFLICT,
         ));
 
-        $exceptions->render(fn (InsufficientFundsException|WalletNotFoundException $e): JsonResponse => new JsonResponse(
+        $exceptions->render(fn (InsufficientFundsException|WalletNotFoundException|CurrencyMismatchException $e): JsonResponse => new JsonResponse(
             ['message' => $e->getMessage()],
             JsonResponse::HTTP_UNPROCESSABLE_ENTITY,
         ));

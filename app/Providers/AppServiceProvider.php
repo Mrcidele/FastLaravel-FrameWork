@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Events\User\UserRegistered;
+use App\Listeners\Finance\CreateUserWalletListener;
 use App\Listeners\User\SendWelcomeNotificationListener;
 use App\Repositories\Contracts\UserRepositoryInterface;
 use App\Repositories\Contracts\WalletRepositoryInterface;
@@ -33,5 +34,6 @@ class AppServiceProvider extends ServiceProvider
         Model::shouldBeStrict(! $this->app->isProduction());
 
         Event::listen(UserRegistered::class, SendWelcomeNotificationListener::class);
+        Event::listen(UserRegistered::class, CreateUserWalletListener::class);
     }
 }

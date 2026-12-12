@@ -131,7 +131,9 @@ final class StoreUserTest extends TestCase
     {
         $listeners = Event::getRawListeners()[UserRegistered::class] ?? [];
 
-        $this->assertSame([SendWelcomeNotificationListener::class], $listeners);
+        // Nenhum listener pode estar registrado em duplicidade (ex.: descoberta automática + boot()).
+        $this->assertSame(1, count(array_keys($listeners, SendWelcomeNotificationListener::class, true)));
+        $this->assertSame(array_values(array_unique($listeners)), $listeners);
     }
 
     public function test_welcome_listener_runs_only_once_for_the_same_user(): void

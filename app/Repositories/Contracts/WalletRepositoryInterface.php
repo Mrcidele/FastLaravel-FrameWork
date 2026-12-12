@@ -13,6 +13,11 @@ interface WalletRepositoryInterface
     public function findByUserIdForUpdate(int $userId): ?Wallet;
 
     /**
+     * Idempotente: devolve a carteira existente ou cria uma com saldo zero.
+     */
+    public function firstOrCreateForUser(int $userId, string $currency): Wallet;
+
+    /**
      * Trava as duas carteiras sempre em ordem crescente de user_id (previne deadlock cruzado).
      *
      * @return array<int, Wallet> indexado por user_id

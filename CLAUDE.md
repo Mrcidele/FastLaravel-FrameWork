@@ -36,9 +36,12 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Exception | `app/Exceptions/<Dominio>/` | Exceções de domínio (`DomainException`) mapeadas para HTTP em `bootstrap/app.php` |
 | Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
 
-Ledger financeiro: `LedgerEntry` é imutável (update/delete lançam `LogicException`); saldo só muda via
+Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
+`LogicException`) e banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; em
+outros drivers só a camada Eloquent protege). O saldo só muda via
 `WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
-(`lockForUpdate`) sempre em ordem crescente de `user_id`.
+(`lockForUpdate`) sempre em ordem crescente de `user_id` e mesma moeda. A carteira BRL é criada
+pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered`.
 
 Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
 configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.

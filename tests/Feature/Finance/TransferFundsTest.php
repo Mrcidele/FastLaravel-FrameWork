@@ -11,7 +11,9 @@ use App\Models\User;
 use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use App\Services\Finance\TransferFundsService;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use InvalidArgumentException;
@@ -251,5 +253,51 @@ final class TransferFundsTest extends TestCase
         }
 
         $this->assertDatabaseCount('ledger_entries', 2);
+    }
+
+    public function test_transfer_between_different_currencies_returns_422(): void
+    {
+        $usdWallet = Wallet::factory()->withBalance(1_000)->create(['currency' => 'USD']);
+
+        $this->transfer($this->payload(['to_user_id' => $usdWallet->user_id]), (string) Str::uuid())
+            ->assertUnprocessable()
+            ->assertExactJson(['message' => 'As carteiras de origem e destino usam moedas diferentes.']);
+
+        $this->assertSame(10_000, $this->sender->refresh()->balance_cents);
+        $this->assertSame(1_000, $usdWallet->refresh()->balance_cents);
+        $this->assertDatabaseCount('ledger_entries', 0);
+    }
+
+    public function test_database_rejects_raw_update_on_ledger_entries(): void
+    {
+        $this->transfer($this->payload(), (string) Str::uuid())->assertCreated();
+
+        $this->assertDatabaseRejects(fn (): int => DB::table('ledger_entries')->update(['amount_cents' => 1]));
+
+        $this->assertSame(0, DB::table('ledger_entries')->where('amount_cents', 1)->count());
+    }
+
+    public function test_database_rejects_raw_delete_on_ledger_entries(): void
+    {
+        $this->transfer($this->payload(), (string) Str::uuid())->assertCreated();
+
+        $this->assertDatabaseRejects(fn (): int => DB::table('ledger_entries')->delete());
+
+        $this->assertDatabaseCount('ledger_entries', 2);
+    }
+
+    /**
+     * Executa dentro de savepoint para que o rollback mantenha a transação do teste válida (PostgreSQL).
+     *
+     * @param  callable(): int  $statement
+     */
+    private function assertDatabaseRejects(callable $statement): void
+    {
+        try {
+            DB::transaction($statement);
+            $this->fail('O banco deveria ter rejeitado a alteração.');
+        } catch (QueryException $e) {
+            $this->assertStringContainsString('Ledger entries are immutable.', $e->getMessage());
+        }
     }
 }

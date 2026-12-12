@@ -21,6 +21,16 @@ class Wallet extends Model
     use HasFactory;
 
     /**
+     * Espelha os defaults da migration para o model recém-criado já ter os atributos.
+     *
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'currency' => 'BRL',
+        'balance_cents' => 0,
+    ];
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array

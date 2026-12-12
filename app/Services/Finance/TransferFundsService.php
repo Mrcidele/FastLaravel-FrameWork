@@ -7,6 +7,7 @@ namespace App\Services\Finance;
 use App\DTOs\Finance\TransferDTO;
 use App\DTOs\Finance\TransferResultDTO;
 use App\Enums\Finance\EntryType;
+use App\Exceptions\Finance\CurrencyMismatchException;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\InsufficientFundsException;
 use App\Exceptions\Finance\WalletNotFoundException;
@@ -51,6 +52,10 @@ final readonly class TransferFundsService
 
                 $from = $wallets[$dto->fromUserId] ?? throw new WalletNotFoundException('Carteira de origem não encontrada.');
                 $to = $wallets[$dto->toUserId] ?? throw new WalletNotFoundException('Carteira de destino não encontrada.');
+
+                if ($from->currency !== $to->currency) {
+                    throw new CurrencyMismatchException('As carteiras de origem e destino usam moedas diferentes.');
+                }
 
                 if ($from->balance_cents < $dto->amountCents) {
                     throw new InsufficientFundsException('Saldo insuficiente para a transferência.');
