@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories\Contracts;
 
+use App\DTOs\Finance\WalletBalanceSnapshotDTO;
 use App\Enums\Finance\EntryType;
 use App\Models\LedgerEntry;
 use App\Models\Wallet;
@@ -37,4 +38,12 @@ interface WalletRepositoryInterface
     ): LedgerEntry;
 
     public function findLedgerEntryByIdempotencyKey(string $idempotencyKey): ?LedgerEntry;
+
+    /**
+     * Percorre todas as carteiras em lotes por id, entregando o saldo gravado e o saldo calculado
+     * do ledger lidos na mesma instrução SQL (sem hidratar models).
+     *
+     * @param  callable(list<WalletBalanceSnapshotDTO>): void  $callback
+     */
+    public function chunkByIdForReconciliation(int $chunkSize, callable $callback): void;
 }

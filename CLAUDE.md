@@ -34,6 +34,8 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Listener | `app/Listeners/<Dominio>/` | `ShouldQueue` + idempotência via lock; registrado em `AppServiceProvider::boot()` (descoberta automática desligada em `bootstrap/app.php`) |
 | Enum | `app/Enums/<Dominio>/` | Backed enums de domínio (ex.: `EntryType`, `PaymentStatus::canTransitionTo()`) |
 | Exception | `app/Exceptions/<Dominio>/` | Exceções de domínio (`DomainException`) mapeadas para HTTP em `bootstrap/app.php` |
+| Job | `app/Jobs/<Dominio>/` | Jobs de fila que só delegam ao Service (ex.: `ReconcileWalletsJob`, `ShouldBeUnique`) |
+| Command | `app/Console/Commands/<Dominio>/` | Comandos Artisan finos sobre Services; agendamentos em `routes/console.php` |
 | Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
@@ -42,6 +44,9 @@ outros drivers só a camada Eloquent protege). O saldo só muda via
 `WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
 (`lockForUpdate`) sempre em ordem crescente de `user_id` e mesma moeda. A carteira BRL é criada
 pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered`.
+Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.balance_cents` com a soma
+do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.
+Use `php artisan finance:reconcile-wallets --sync` para auditar na hora (exit code 1 se divergir).
 
 Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
 configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Repositories\Eloquent;
 
+use App\DTOs\Finance\WalletBalanceSnapshotDTO;
 use App\Enums\Finance\EntryType;
 use App\Models\LedgerEntry;
 use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
+use Illuminate\Support\Collection;
 
 final readonly class EloquentWalletRepository implements WalletRepositoryInterface
 {
@@ -76,5 +78,31 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
             ->with('wallet')
             ->where('idempotency_key', $idempotencyKey)
             ->first();
+    }
+
+    public function chunkByIdForReconciliation(int $chunkSize, callable $callback): void
+    {
+        $ledgerBalance = $this->ledgerEntry->newQuery()->toBase()
+            ->selectRaw('COALESCE(SUM(CASE WHEN type = ? THEN amount_cents ELSE -amount_cents END), 0)', [EntryType::CREDIT->value])
+            ->whereColumn('ledger_entries.wallet_id', 'wallets.id');
+
+        // Subselect correlacionado: saldo gravado e soma do ledger saem da mesma instrução,
+        // evitando falso positivo com transferência concluída entre duas leituras.
+        $this->model->newQuery()->toBase()
+            ->select(['wallets.id', 'wallets.user_id', 'wallets.balance_cents'])
+            ->selectSub($ledgerBalance, 'ledger_balance_cents')
+            ->chunkById($chunkSize, function (Collection $rows) use ($callback): void {
+                $snapshots = [];
+                foreach ($rows as $row) {
+                    $snapshots[] = new WalletBalanceSnapshotDTO(
+                        walletId: (int) $row->id,
+                        userId: (int) $row->user_id,
+                        storedBalanceCents: (int) $row->balance_cents,
+                        ledgerBalanceCents: (int) $row->ledger_balance_cents,
+                    );
+                }
+
+                $callback($snapshots);
+            }, 'wallets.id', 'id');
     }
 }
