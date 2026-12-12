@@ -7,7 +7,9 @@ namespace App\Providers;
 use App\Events\User\UserRegistered;
 use App\Listeners\User\SendWelcomeNotificationListener;
 use App\Repositories\Contracts\UserRepositoryInterface;
+use App\Repositories\Contracts\WalletRepositoryInterface;
 use App\Repositories\Eloquent\EloquentUserRepository;
+use App\Repositories\Eloquent\EloquentWalletRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
@@ -20,6 +22,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(UserRepositoryInterface::class, EloquentUserRepository::class);
+        $this->app->bind(WalletRepositoryInterface::class, EloquentWalletRepository::class);
     }
 
     /**

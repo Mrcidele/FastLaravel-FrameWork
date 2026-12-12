@@ -32,7 +32,13 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Controller | `app/Http/Controllers/Api/V1/` | Recebe FormRequest → `toDto()` → Service → Resource |
 | Evento | `app/Events/<Dominio>/` | Eventos de domínio com `ShouldDispatchAfterCommit` |
 | Listener | `app/Listeners/<Dominio>/` | `ShouldQueue` + idempotência via lock; registrado em `AppServiceProvider::boot()` (descoberta automática desligada em `bootstrap/app.php`) |
+| Enum | `app/Enums/<Dominio>/` | Backed enums de domínio (ex.: `EntryType`, `PaymentStatus::canTransitionTo()`) |
+| Exception | `app/Exceptions/<Dominio>/` | Exceções de domínio (`DomainException`) mapeadas para HTTP em `bootstrap/app.php` |
 | Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
+
+Ledger financeiro: `LedgerEntry` é imutável (update/delete lançam `LogicException`); saldo só muda via
+`WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
+(`lockForUpdate`) sempre em ordem crescente de `user_id`.
 
 Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
 configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.
@@ -51,7 +57,7 @@ Em ambientes cujo acesso ao GitHub é restrito, `composer install` pode falhar c
 `Could not authenticate against github.com` porque os downloads via
 `api.github.com/.../zipball` e `codeload.github.com` retornam 403, enquanto o `git clone` funciona.
 
-1. Pacotes com fonte git (`larastan/larastan`, `iamcal/sql-parser`):
+1. Pacotes com fonte git (`larastan/larastan`, `iamcal/sql-parser`, `laravel/sanctum`):
 
    ```sh
    composer install --prefer-source

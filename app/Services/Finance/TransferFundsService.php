@@ -1,0 +1,106 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Finance;
+
+use App\DTOs\Finance\TransferDTO;
+use App\DTOs\Finance\TransferResultDTO;
+use App\Enums\Finance\EntryType;
+use App\Exceptions\Finance\IdempotencyKeyConflictException;
+use App\Exceptions\Finance\InsufficientFundsException;
+use App\Exceptions\Finance\WalletNotFoundException;
+use App\Repositories\Contracts\WalletRepositoryInterface;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+
+final readonly class TransferFundsService
+{
+    public function __construct(
+        private WalletRepositoryInterface $walletRepository,
+    ) {}
+
+    public function execute(TransferDTO $dto): TransferResultDTO
+    {
+        if ($dto->amountCents <= 0) {
+            throw new InvalidArgumentException('O valor da transferência deve ser maior que zero.');
+        }
+
+        if ($dto->fromUserId === $dto->toUserId) {
+            throw new InvalidArgumentException('Origem e destino da transferência devem ser diferentes.');
+        }
+
+        // Caminho rápido: requisição repetida não abre transação nem trava carteiras.
+        $existing = $this->findExistingTransfer($dto);
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        try {
+            return DB::transaction(function () use ($dto): TransferResultDTO {
+                $wallets = $this->walletRepository->findTwoForUpdateOrdered($dto->fromUserId, $dto->toUserId);
+
+                // Rechecagem com as carteiras travadas: uma requisição concorrente com a mesma chave
+                // pode ter concluído enquanto esta aguardava o lock.
+                $existing = $this->findExistingTransfer($dto);
+                if ($existing !== null) {
+                    return $existing;
+                }
+
+                $from = $wallets[$dto->fromUserId] ?? throw new WalletNotFoundException('Carteira de origem não encontrada.');
+                $to = $wallets[$dto->toUserId] ?? throw new WalletNotFoundException('Carteira de destino não encontrada.');
+
+                if ($from->balance_cents < $dto->amountCents) {
+                    throw new InsufficientFundsException('Saldo insuficiente para a transferência.');
+                }
+
+                $referenceId = (string) Str::uuid7();
+
+                $debit = $this->walletRepository->appendLedgerEntry(
+                    $from, EntryType::DEBIT, $dto->amountCents, $referenceId, self::debitKey($dto), $dto->description,
+                );
+                $credit = $this->walletRepository->appendLedgerEntry(
+                    $to, EntryType::CREDIT, $dto->amountCents, $referenceId, self::creditKey($dto), $dto->description,
+                );
+
+                return new TransferResultDTO($referenceId, $from->user_id, $to->user_id, $debit, $credit, replayed: false);
+            }, attempts: 3);
+        } catch (UniqueConstraintViolationException $e) {
+            // Última barreira: a constraint unique de idempotency_key barrou uma duplicata concorrente.
+            return $this->findExistingTransfer($dto) ?? throw $e;
+        }
+    }
+
+    private function findExistingTransfer(TransferDTO $dto): ?TransferResultDTO
+    {
+        $debit = $this->walletRepository->findLedgerEntryByIdempotencyKey(self::debitKey($dto));
+        if ($debit === null) {
+            return null;
+        }
+
+        $credit = $this->walletRepository->findLedgerEntryByIdempotencyKey(self::creditKey($dto));
+
+        $samePayload = $credit !== null
+            && $debit->wallet?->user_id === $dto->fromUserId
+            && $credit->wallet?->user_id === $dto->toUserId
+            && $debit->amount_cents === $dto->amountCents;
+
+        if (! $samePayload) {
+            throw new IdempotencyKeyConflictException('Idempotency-Key já utilizada com outros dados.');
+        }
+
+        return new TransferResultDTO($debit->reference_id, $dto->fromUserId, $dto->toUserId, $debit, $credit, replayed: true);
+    }
+
+    private static function debitKey(TransferDTO $dto): string
+    {
+        return $dto->idempotencyKey.':debit';
+    }
+
+    private static function creditKey(TransferDTO $dto): string
+    {
+        return $dto->idempotencyKey.':credit';
+    }
+}

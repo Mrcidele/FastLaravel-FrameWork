@@ -1,0 +1,35 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\DTOs\Finance;
+
+use App\Http\Requests\Finance\TransferFundsRequest;
+use LogicException;
+
+final readonly class TransferDTO
+{
+    public function __construct(
+        public int $fromUserId,
+        public int $toUserId,
+        public int $amountCents,
+        public string $idempotencyKey,
+        public string $description,
+    ) {}
+
+    public static function fromRequest(TransferFundsRequest $request): self
+    {
+        /** @var array{to_user_id: int|string, amount_cents: int|string, description: string, idempotency_key: string} $data */
+        $data = $request->validated();
+
+        $user = $request->user() ?? throw new LogicException('Transferência exige usuário autenticado.');
+
+        return new self(
+            fromUserId: $user->id,
+            toUserId: (int) $data['to_user_id'],
+            amountCents: (int) $data['amount_cents'],
+            idempotencyKey: $data['idempotency_key'],
+            description: $data['description'],
+        );
+    }
+}

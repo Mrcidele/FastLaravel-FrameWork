@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\Finance\IdempotencyKeyConflictException;
+use App\Exceptions\Finance\InsufficientFundsException;
+use App\Exceptions\Finance\WalletNotFoundException;
 use App\Http\Middleware\SecurityHeadersMiddleware;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Application;
@@ -29,6 +32,16 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(fn (LockTimeoutException $e): JsonResponse => new JsonResponse(
             ['message' => 'A requisição já está em processamento. Tente novamente em instantes.'],
+            JsonResponse::HTTP_CONFLICT,
+        ));
+
+        $exceptions->render(fn (InsufficientFundsException|WalletNotFoundException $e): JsonResponse => new JsonResponse(
+            ['message' => $e->getMessage()],
+            JsonResponse::HTTP_UNPROCESSABLE_ENTITY,
+        ));
+
+        $exceptions->render(fn (IdempotencyKeyConflictException $e): JsonResponse => new JsonResponse(
+            ['message' => $e->getMessage()],
             JsonResponse::HTTP_CONFLICT,
         ));
     })->create();

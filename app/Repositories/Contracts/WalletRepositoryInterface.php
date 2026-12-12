@@ -1,0 +1,35 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Repositories\Contracts;
+
+use App\Enums\Finance\EntryType;
+use App\Models\LedgerEntry;
+use App\Models\Wallet;
+
+interface WalletRepositoryInterface
+{
+    public function findByUserIdForUpdate(int $userId): ?Wallet;
+
+    /**
+     * Trava as duas carteiras sempre em ordem crescente de user_id (previne deadlock cruzado).
+     *
+     * @return array<int, Wallet> indexado por user_id
+     */
+    public function findTwoForUpdateOrdered(int $firstUserId, int $secondUserId): array;
+
+    /**
+     * Cria o lançamento imutável e atualiza o saldo da carteira (deve rodar dentro de transação).
+     */
+    public function appendLedgerEntry(
+        Wallet $wallet,
+        EntryType $type,
+        int $amountCents,
+        string $referenceId,
+        string $idempotencyKey,
+        string $description,
+    ): LedgerEntry;
+
+    public function findLedgerEntryByIdempotencyKey(string $idempotencyKey): ?LedgerEntry;
+}
