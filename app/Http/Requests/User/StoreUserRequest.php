@@ -35,7 +35,13 @@ final class StoreUserRequest extends FormRequest
     {
         return [
             'name' => ['required', 'string', 'min:2', 'max:120'],
-            'email' => ['required', 'string', 'email:rfc,dns', 'max:255', 'unique:users,email'],
+            'email' => [
+                'required',
+                'string',
+                app()->isProduction() ? 'email:rfc,dns' : 'email:rfc',
+                'max:255',
+                'unique:users,email',
+            ],
             'password' => ['required', 'string', 'max:255', 'confirmed', Password::defaults()],
             'phone' => ['nullable', 'string', 'max:20'],
         ];
