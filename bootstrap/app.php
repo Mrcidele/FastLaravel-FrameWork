@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Exceptions\Finance\CurrencyMismatchException;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\InsufficientFundsException;
+use App\Exceptions\Finance\InvalidTransferStateException;
 use App\Exceptions\Finance\WalletNotFoundException;
 use App\Http\Middleware\SecurityHeadersMiddleware;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -41,7 +42,7 @@ return Application::configure(basePath: dirname(__DIR__))
             JsonResponse::HTTP_UNPROCESSABLE_ENTITY,
         ));
 
-        $exceptions->render(fn (IdempotencyKeyConflictException $e): JsonResponse => new JsonResponse(
+        $exceptions->render(fn (IdempotencyKeyConflictException|InvalidTransferStateException $e): JsonResponse => new JsonResponse(
             ['message' => $e->getMessage()],
             JsonResponse::HTTP_CONFLICT,
         ));

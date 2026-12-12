@@ -23,6 +23,11 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
         return $this->model->newQuery()->where('user_id', $userId)->lockForUpdate()->first();
     }
 
+    public function findUserIdByWalletId(int $walletId): int
+    {
+        return (int) $this->model->newQuery()->whereKey($walletId)->valueOrFail('user_id');
+    }
+
     public function firstOrCreateForUser(int $userId, string $currency): Wallet
     {
         // firstOrCreate usa createOrFirst: uma corrida na constraint unique(user_id) devolve a existente.

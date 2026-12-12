@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Finance;
 
 use App\Console\Commands\Finance\ReconcileWalletsCommand;
+use App\DTOs\Finance\RefundTransferDTO;
 use App\DTOs\Finance\TransferDTO;
 use App\Enums\Finance\EntryType;
 use App\Events\Finance\WalletDiscrepancyDetected;
@@ -12,6 +13,7 @@ use App\Jobs\Finance\ReconcileWalletsJob;
 use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use App\Services\Finance\ReconcileWalletsService;
+use App\Services\Finance\RefundTransferService;
 use App\Services\Finance\TransferFundsService;
 use Illuminate\Console\Command;
 use Illuminate\Console\Scheduling\Schedule;
@@ -72,6 +74,22 @@ final class ReconcileWalletsTest extends TestCase
         $this->artisan(ReconcileWalletsCommand::class, ['--sync' => true])
             ->expectsOutputToContain('Nenhuma divergência encontrada.')
             ->assertExitCode(Command::SUCCESS);
+    }
+
+    public function test_refunds_keep_ledger_and_balances_reconciled(): void
+    {
+        Event::fake([WalletDiscrepancyDetected::class]);
+        $a = $this->fundedWallet(10_000);
+        $b = $this->fundedWallet(0);
+
+        $transfer = $this->app->make(TransferFundsService::class)
+            ->execute(new TransferDTO($a->user_id, $b->user_id, 4_000, (string) Str::uuid(), 'x'));
+        $this->app->make(RefundTransferService::class)
+            ->execute(new RefundTransferDTO($transfer->referenceId, $a->user_id, (string) Str::uuid()));
+
+        $this->assertSame([10_000, 0], [$a->refresh()->balance_cents, $b->refresh()->balance_cents]);
+        $this->assertSame(0, $this->app->make(ReconcileWalletsService::class)->execute()->discrepanciesCount);
+        Event::assertNotDispatched(WalletDiscrepancyDetected::class);
     }
 
     public function test_detects_direct_tampering_on_wallet_balance(): void

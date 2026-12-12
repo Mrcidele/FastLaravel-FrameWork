@@ -14,6 +14,11 @@ interface WalletRepositoryInterface
     public function findByUserIdForUpdate(int $userId): ?Wallet;
 
     /**
+     * Leitura sem trava, usada só para descobrir a ordem de travamento por user_id.
+     */
+    public function findUserIdByWalletId(int $walletId): int;
+
+    /**
      * Idempotente: devolve a carteira existente ou cria uma com saldo zero.
      */
     public function firstOrCreateForUser(int $userId, string $currency): Wallet;

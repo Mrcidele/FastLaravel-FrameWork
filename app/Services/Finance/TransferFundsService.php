@@ -7,10 +7,12 @@ namespace App\Services\Finance;
 use App\DTOs\Finance\TransferDTO;
 use App\DTOs\Finance\TransferResultDTO;
 use App\Enums\Finance\EntryType;
+use App\Enums\Finance\PaymentStatus;
 use App\Exceptions\Finance\CurrencyMismatchException;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\InsufficientFundsException;
 use App\Exceptions\Finance\WalletNotFoundException;
+use App\Repositories\Contracts\TransferRepositoryInterface;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +23,7 @@ final readonly class TransferFundsService
 {
     public function __construct(
         private WalletRepositoryInterface $walletRepository,
+        private TransferRepositoryInterface $transferRepository,
     ) {}
 
     public function execute(TransferDTO $dto): TransferResultDTO
@@ -68,6 +71,10 @@ final readonly class TransferFundsService
                 );
                 $credit = $this->walletRepository->appendLedgerEntry(
                     $to, EntryType::CREDIT, $dto->amountCents, $referenceId, self::creditKey($dto), $dto->description,
+                );
+
+                $this->transferRepository->create(
+                    $referenceId, $from->id, $to->id, $dto->amountCents, $from->currency, PaymentStatus::COMPLETED,
                 );
 
                 return new TransferResultDTO($referenceId, $from->user_id, $to->user_id, $debit, $credit, replayed: false);

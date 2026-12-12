@@ -44,6 +44,15 @@ outros drivers só a camada Eloquent protege). O saldo só muda via
 `WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
 (`lockForUpdate`) sempre em ordem crescente de `user_id` e mesma moeda. A carteira BRL é criada
 pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered`.
+Transferências: cada transferência grava um registro em `transfers` (status `PaymentStatus`) na mesma
+transação dos lançamentos. Mudança de status só via `TransferRepositoryInterface`, validada por
+`PaymentStatus::canTransitionTo()` (transição inválida → `InvalidTransferStateException`, HTTP 409).
+Estorno (`POST /api/v1/transfers/{referenceId}/refund`, só o remetente): trava a linha da
+transferência e depois as carteiras (ordem crescente de `user_id`), exige saldo do destinatário e
+grava novo par DEBIT/CREDIT com `reference_id` próprio (`refund_reference_id`).
+Ordem global de locks: `transfers` (quando houver) → `wallets` por `user_id` crescente.
+Tipos de atributos com cast (enums, datas) são declarados com `@property` no Model para o Larastan.
+
 Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.balance_cents` com a soma
 do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.
 Use `php artisan finance:reconcile-wallets --sync` para auditar na hora (exit code 1 se divergir).

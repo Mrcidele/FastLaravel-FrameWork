@@ -10,6 +10,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use LogicException;
 
+/**
+ * @property EntryType $type
+ */
 #[Fillable([
     'wallet_id',
     'reference_id',
