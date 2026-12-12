@@ -1,8 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 return Application::configure(basePath: dirname(__DIR__))
@@ -19,4 +23,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api', 'api/*') || $request->expectsJson(),
         );
+
+        $exceptions->render(fn (LockTimeoutException $e): JsonResponse => new JsonResponse(
+            ['message' => 'A requisição já está em processamento. Tente novamente em instantes.'],
+            JsonResponse::HTTP_CONFLICT,
+        ));
     })->create();

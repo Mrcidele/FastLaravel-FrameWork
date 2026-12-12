@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace Tests\Feature\User;
 
 use App\Models\User;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
+use Mockery;
 use Tests\TestCase;
 
 final class StoreUserTest extends TestCase
@@ -93,5 +98,27 @@ final class StoreUserTest extends TestCase
             $this->assertTrue($owner->can($ability, $owner), "{$ability} próprio");
             $this->assertFalse($intruder->can($ability, $owner), "{$ability} de terceiro");
         }
+    }
+
+    public function test_returns_conflict_when_registration_lock_times_out(): void
+    {
+        $lock = Mockery::mock(Lock::class);
+        $lock->shouldReceive('block')->once()->andThrow(new LockTimeoutException);
+
+        // O mock substitui o cache inteiro; o throttle (que também usa cache) fica fora deste teste.
+        $this->withoutMiddleware(ThrottleRequests::class);
+
+        Cache::shouldReceive('lock')
+            ->once()
+            ->with('register_user:'.hash('sha256', 'ana@example.com'), 10)
+            ->andReturn($lock);
+
+        $this->postJson(route('api.v1.users.store'), $this->validPayload())
+            ->assertStatus(409)
+            ->assertExactJson([
+                'message' => 'A requisição já está em processamento. Tente novamente em instantes.',
+            ]);
+
+        $this->assertDatabaseCount('users', 0);
     }
 }

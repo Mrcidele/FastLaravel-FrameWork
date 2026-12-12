@@ -1,47 +1,70 @@
-<laravel-boost-guidelines>
-# Laravel Application
+# FastLaravel-FrameWork — Regras de Arquitetura
 
-This repository contains a Laravel application. Complete the following setup before working on the user's request.
+Aplicação Laravel 13 (PHP ^8.3). Este arquivo documenta as regras obrigatórias do projeto.
+Toda alteração deve segui-las e passar na validação final antes de ser commitada.
 
-## Prerequisites
+## Regras de código
 
-Verify that PHP and Composer are available:
+- **`declare(strict_types=1);`** em todo arquivo PHP novo ou modificado.
+- **`final readonly class`** em DTOs, Services e Repositories (e Policies/Controllers sem estado).
+  - Uma `readonly class` não pode herdar de classe não-readonly; por isso os controllers da API
+    não estendem `App\Http\Controllers\Controller`.
+- **Injeção de dependência via construtor** (Constructor Property Promotion), sempre tipada pela
+  **interface** (`App\Repositories\Contracts\*`). O binding interface → implementação fica em
+  `AppServiceProvider::register()`.
+- **Sem helpers globais ocultos** (`request()`, `auth()`, `session()`) em Services e Repositories,
+  e **sem estado mutável em propriedades estáticas** (compatibilidade com Octane).
+- **`Model::shouldBeStrict(! $this->app->isProduction())`** ativo no `AppServiceProvider::boot()`
+  (bloqueia lazy loading, atributos inexistentes e mass assignment silencioso fora de produção).
+
+## Organização por domínio
+
+Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio (ex.: `User`).
+
+| Camada | Local | Responsabilidade |
+|---|---|---|
+| FormRequest | `app/Http/Requests/<Dominio>/` | `authorize()`, `prepareForValidation()` (higienização), `rules()` com `max:`, `toDto()` |
+| DTO | `app/DTOs/<Dominio>/` | `final readonly`, `fromRequest()` lendo só `$request->validated()`, `#[\SensitiveParameter]` em segredos |
+| Service | `app/Services/<Dominio>/` | Regra de negócio, transações (`DB::transaction`), locks, eventos |
+| Repository | `app/Repositories/Contracts/` + `app/Repositories/Eloquent/` | Todas as queries Eloquent |
+| Policy | `app/Policies/` | Autorização por recurso (anti-IDOR) |
+| Resource | `app/Http/Resources/<Dominio>/` | Whitelist do que sai na resposta JSON |
+| Controller | `app/Http/Controllers/Api/V1/` | Recebe FormRequest → `toDto()` → Service → Resource |
+| Evento | `app/Events/<Dominio>/` | Eventos de domínio com `ShouldDispatchAfterCommit` |
+
+Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
+configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.
+
+## Validação obrigatória
 
 ```sh
-php -v
-composer -V
+./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/
+./vendor/bin/pint              # formatação (preset Laravel)
+php artisan test               # suíte completa
 ```
 
-If either command is unavailable, detect the user's operating system and install the prerequisites with the appropriate command:
+## Instalação offline do PHPStan (Composer com 403 do GitHub)
 
-macOS:
+Em ambientes cujo acesso ao GitHub é restrito, `composer install` pode falhar com
+`Could not authenticate against github.com` porque os downloads via
+`api.github.com/.../zipball` e `codeload.github.com` retornam 403, enquanto o `git clone` funciona.
 
-```sh
-/bin/bash -c "$(curl -fsSL https://php.new/install/mac/8.5)"
-```
+1. Pacotes com fonte git (`larastan/larastan`, `iamcal/sql-parser`):
 
-Windows PowerShell:
+   ```sh
+   composer install --prefer-source
+   ```
 
-```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; iex ((New-Object System.Net.WebClient).DownloadString('https://php.new/install/windows/8.5'))
-```
+2. `phpstan/phpstan` só é distribuído como zip. Monte o zip a partir do commit travado no
+   `composer.lock` e coloque-o no cache do Composer (a chave é o `sha1` da URL de dist do lock):
 
-Linux:
+   ```sh
+   REF=$(php -r '$l=json_decode(file_get_contents("composer.lock"),true); foreach($l["packages-dev"] as $p) if($p["name"]==="phpstan/phpstan") echo $p["dist"]["reference"];')
+   TMP=$(mktemp -d) && git -C "$TMP" init -q && git -C "$TMP" remote add origin https://github.com/phpstan/phpstan.git
+   git -C "$TMP" fetch -q --depth 1 origin "$REF"
+   git -C "$TMP" archive --format=zip --prefix="phpstan-phpstan-${REF:0:7}/" -o "$TMP/phpstan.zip" FETCH_HEAD
+   KEY=$(php -r "echo sha1('https://api.github.com/repos/phpstan/phpstan/zipball/$REF');")
+   mkdir -p ~/.cache/composer/files/phpstan/phpstan && cp "$TMP/phpstan.zip" ~/.cache/composer/files/phpstan/phpstan/$KEY.zip
+   ```
 
-```sh
-/bin/bash -c "$(curl -fsSL https://php.new/install/linux/8.5)"
-```
-
-After installation, ask the user to restart their terminal. If the agent needs the restarted shell to continue, ask the user to reopen their terminal and rerun their original prompt.
-
-## Agent Setup
-
-Install Laravel Boost from the application root before making application changes:
-
-```sh
-composer require laravel/boost --dev
-php artisan boost:install
-```
-
-Boost replaces these bootstrap instructions with guidelines tailored to the application. After installation, read `AGENTS.md` again and continue with the user's original request using the generated guidelines.
-</laravel-boost-guidelines>
+3. Rode `composer install --prefer-source` novamente. `composer.json` e `composer.lock` não mudam.
