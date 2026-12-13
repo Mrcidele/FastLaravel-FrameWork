@@ -1,0 +1,15 @@
+# Coleta das métricas do rust/edge_gateway. O Prometheus roda no namespace de rede do serviço `app`
+# (`network_mode: service:app` no docker-compose.yml): assim o scrape chega ao gateway por loopback,
+# a única origem aceita por GET /edge/metrics (as demais recebem 403).
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: edge_gateway
+    metrics_path: /edge/metrics
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+        labels:
+          service: edge_gateway

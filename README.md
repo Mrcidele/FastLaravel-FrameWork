@@ -24,6 +24,7 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
 │     duplicata em voo (credencial + chave)                  → 409          │
 │  4. circuit breaker (Closed/Open/Half-Open)                → 503          │
 │  5. traceparent W3C, X-Request-Id (UUIDv7), X-Trace-Id, X-Edge-Latency-Us │
+│  6. GET /edge/metrics: Prometheus, só via loopback         → 403 fora     │
 └───────────────────────────────┬───────────────────────────────────────────┘
                                 │ 127.0.0.1:8000 (loopback, traceparent propagado)
                                 ▼
@@ -151,6 +152,11 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `EDGE_CB_FAILURE_RATE` / `EDGE_CB_MIN_REQUESTS` | `0.5` / `10` | Taxa de falha que abre o circuito, válida a partir do mínimo de requisições na janela. |
 | `EDGE_CB_WINDOW_MS` / `EDGE_CB_OPEN_MS` | `10000` / `15000` | Janela deslizante e tempo com o circuito aberto. |
 | `EDGE_PUBLIC_PORT` | `8080` | Porta publicada no host (compose). |
+| `LOG_CHANNEL` | `stack` (`json_structured` no compose) | `json_structured`: uma linha JSON por registro, com `context.trace_id`, `extra.execution` e `extra.user_id`. |
+| `LOG_JSON_STREAM` | `php://stderr` | Destino do canal `json_structured` (stream ou arquivo). |
+| `LOG_EXECUTION_CONTEXT` | detectado | Força `extra.execution` (`http`, `queue`, `scheduler`, `cli`). O supervisord define por processo. |
+| `GRAFANA_PORT` / `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `3000` / `admin` / `admin` | Grafana do profile `observability`, publicado só em `127.0.0.1`. |
+| `PROMETHEUS_RETENTION` | `15d` | Retenção do TSDB do Prometheus. |
 
 ## Comandos
 
@@ -235,16 +241,39 @@ docker compose exec app php artisan migrate --force
 
 A imagem é multi-stage: `rust:1.85-slim` compila os crates e `dunglas/frankenphp:php8.4` é o runtime, com `pdo_pgsql`, `ffi`, `redis` e `pcntl`. O supervisord roda o HTTP na porta 8000, o gateway na 8080, dois workers e o scheduler. Só a porta 8080 é publicada; PostgreSQL e Redis ficam na rede interna, com healthchecks e volumes persistentes.
 
+## Observabilidade
+
+```bash
+docker compose --profile observability up -d
+```
+
+- **Logs:** com `LOG_CHANNEL=json_structured` (padrão no compose), cada log é uma linha JSON em stderr: `message`, `level_name`, `datetime`, `context` (inclui o `trace_id` do `traceparent`, o mesmo do `X-Trace-Id`) e `extra` (`execution`: `http`, `queue`, `scheduler` ou `cli`; `user_id` quando há usuário autenticado, sem e-mail, nome ou token).
+- **Métricas da borda:** `GET /edge/metrics` no gateway, em formato Prometheus, só para conexões de loopback (as demais recebem 403, sem considerar `X-Forwarded-For`). Não passa pelo rate limit nem pelo circuit breaker e não chega ao Laravel.
+
+| Métrica | Tipo | Significado |
+|---|---|---|
+| `edge_requests_total{code}` | counter | Respostas enviadas ao cliente, da borda ou do upstream, por status (sem contar o próprio `/edge/metrics`). |
+| `edge_rate_limited_total` | counter | Requisições recusadas com 429 pelo token bucket. |
+| `edge_circuit_breaker_state` | gauge | `0` closed, `1` open, `2` half_open. |
+| `edge_upstream_errors_total{kind}` | counter | Falhas do upstream: `connect`, `send`, `timeout`, `invalid_response`, `status_5xx`. |
+
+- **Prometheus** (`docker/observability/prometheus.yml`) roda com `network_mode: service:app` e coleta `127.0.0.1:8080/edge/metrics` a cada 15s. A porta 9090 fica só na rede interna.
+- **Grafana** fica em `http://127.0.0.1:3000`, com o datasource Prometheus provisionado (`docker/observability/grafana/provisioning/`). Defina `GRAFANA_ADMIN_PASSWORD` no `.env`.
+
+```bash
+curl -s http://127.0.0.1:8080/edge/metrics
+```
+
 ## Estrutura
 
 ```
-app/            Laravel por camada e domínio (Finance, User, Ops): Http, DTOs, Services, Repositories, Jobs…
+app/            Laravel por camada e domínio (Finance, User, Ops): Http, DTOs, Services, Repositories, Jobs, Logging…
 docs/           openapi.yaml (contrato OpenAPI 3.1)
 sdk/            clientes PHP e TypeScript + vetores de assinatura
 .github/        workflow de CI
 rust/edge_gateway/   reverse proxy de borda (std only)
 rust/ledger_engine/  cdylib do HMAC encadeado (FFI, ABI 2)
-docker/         entrypoint, start-http.sh, supervisord.conf
+docker/         entrypoint, start-http.sh, supervisord.conf e observability/ (Prometheus, Grafana)
 stubs/          tipos do FFI para o PHPStan
 tests/          Feature (HTTP, filas, PostgreSQL), Unit e load/ (k6 + upstream de caos)
 scripts/        dev.sh e load-smoke.sh

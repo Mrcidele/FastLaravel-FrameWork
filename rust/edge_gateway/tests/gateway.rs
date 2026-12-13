@@ -3,7 +3,7 @@
 use edge_gateway::idempotency::is_uuid_v4_or_v7;
 use edge_gateway::{Config, Gateway};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
@@ -392,4 +392,90 @@ fn only_one_probe_is_sent_while_half_open() {
     assert_eq!(statuses.iter().filter(|&&s| s == 201).count(), 1, "{statuses:?}");
     assert_eq!(statuses.iter().filter(|&&s| s == 503).count(), 5, "{statuses:?}");
     assert_eq!(upstream.hits(), 6);
+}
+
+const METRICS: &str = "GET /edge/metrics HTTP/1.1\r\nHost: a\r\n\r\n";
+
+fn metric(body: &str, sample: &str) -> Option<u64> {
+    body.lines().find_map(|l| l.strip_prefix(sample)?.strip_prefix(' ')?.parse().ok())
+}
+
+#[test]
+fn metrics_count_responses_rate_limits_breaker_state_and_upstream_errors() {
+    let upstream = Upstream::start(Duration::ZERO);
+    let addr = gateway(upstream.addr, |c| {
+        c.rate_burst = 5;
+        c.rate_per_sec = 0.001;
+        c.breaker_failure_threshold = 2;
+    });
+
+    let initial = send(addr, METRICS);
+    assert!(initial.head.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert_eq!(initial.header("Content-Type"), Some("text/plain; version=0.0.4; charset=utf-8"));
+    assert!(initial.header("X-Request-Id").is_some() && initial.header("X-Trace-Id").is_some());
+    assert_eq!(metric(&initial.body, "edge_circuit_breaker_state"), Some(0));
+    assert_eq!(metric(&initial.body, "edge_rate_limited_total"), Some(0));
+    assert!(!initial.body.contains("edge_requests_total{"), "o próprio /edge/metrics não é contado");
+
+    assert_eq!(send(addr, GET).status, 201);
+    upstream.respond_with(500);
+    let statuses: Vec<u16> = (0..5).map(|_| send(addr, GET).status).collect();
+    assert_eq!(statuses, [500, 500, 503, 503, 429], "burst de 5: a sexta requisição é limitada");
+
+    // As métricas não consomem o token bucket nem passam pelo circuito aberto.
+    let res = send(addr, METRICS);
+    assert_eq!(res.status, 200);
+    let body = &res.body;
+    assert_eq!(metric(body, "edge_requests_total{code=\"201\"}"), Some(1));
+    assert_eq!(metric(body, "edge_requests_total{code=\"500\"}"), Some(2));
+    assert_eq!(metric(body, "edge_requests_total{code=\"503\"}"), Some(2));
+    assert_eq!(metric(body, "edge_requests_total{code=\"429\"}"), Some(1));
+    assert_eq!(metric(body, "edge_rate_limited_total"), Some(1));
+    assert_eq!(metric(body, "edge_circuit_breaker_state"), Some(1));
+    assert_eq!(metric(body, "edge_upstream_errors_total{kind=\"status_5xx\"}"), Some(2));
+    assert_eq!(metric(body, "edge_upstream_errors_total{kind=\"connect\"}"), Some(0));
+    assert_eq!(upstream.hits(), 3, "/edge/metrics nunca chega ao upstream");
+
+    let head = send(addr, "HEAD /edge/metrics HTTP/1.1\r\nHost: a\r\n\r\n");
+    assert!(head.status == 200 && head.body.is_empty() && head.header("Content-Length").is_some());
+    let post = send(addr, "POST /edge/metrics HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n");
+    assert_eq!((post.status, post.header("Allow")), (405, Some("GET, HEAD")));
+}
+
+#[test]
+fn metrics_count_connection_failures() {
+    let addr = gateway(dead_address(), |_| {});
+    assert_eq!(send(addr, GET).status, 502);
+    let body = send(addr, METRICS).body;
+    assert_eq!(metric(&body, "edge_upstream_errors_total{kind=\"connect\"}"), Some(1));
+    assert_eq!(metric(&body, "edge_requests_total{code=\"502\"}"), Some(1));
+}
+
+/// Endereço não-loopback desta máquina (o `connect` de UDP só escolhe a rota; nada é enviado).
+fn local_non_loopback_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+}
+
+#[test]
+fn metrics_reject_non_loopback_peers_with_403() {
+    let upstream = Upstream::start(Duration::ZERO);
+    let addr = gateway(upstream.addr, |c| c.listen = "0.0.0.0:0".parse().unwrap());
+    let Some(ip) = local_non_loopback_ip() else {
+        eprintln!("sem interface não-loopback: o 403 fica coberto pelo teste unitário de proxy::metrics_reply");
+        return;
+    };
+
+    let external = SocketAddr::new(ip, addr.port());
+    let forged = "GET /edge/metrics HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 127.0.0.1\r\nX-Real-IP: 127.0.0.1\r\n\r\n";
+    let res = send(external, forged);
+    assert_eq!(res.status, 403, "cabeçalhos não substituem o endereço TCP do par");
+    assert!(!res.body.contains("edge_") && res.header("Content-Type") == Some("application/json"));
+    assert_eq!(send(external, "GET /edge/metrics/ HTTP/1.1\r\nHost: a\r\n\r\n").status, 403);
+    assert_eq!(send(external, "GET /edge/%6Detrics HTTP/1.1\r\nHost: a\r\n\r\n").status, 403);
+
+    let local = SocketAddr::from(([127, 0, 0, 1], addr.port()));
+    assert_eq!(send(local, METRICS).status, 200);
+    assert_eq!(upstream.hits(), 0);
 }

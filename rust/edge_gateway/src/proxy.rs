@@ -7,6 +7,7 @@ use crate::circuit_breaker::{CircuitBreaker, Permit, Settings};
 use crate::config::Config;
 use crate::http::{self, ParseError, Request};
 use crate::idempotency::{InFlightGuard, InFlightRegistry, is_uuid_v4_or_v7};
+use crate::metrics::{self, Metrics, UpstreamError};
 use crate::rate_limit::{Decision, RateKey, RateLimiter};
 use crate::request_id::RequestIdGenerator;
 use crate::tracing::Trace;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 const MAX_REQUEST_HEAD: usize = 16 * 1024;
 const MAX_RESPONSE_HEAD: usize = 64 * 1024;
 const TRANSFERS_PATH: &[u8] = b"/api/v1/transfers";
+const METRICS_PATH: &[u8] = b"/edge/metrics";
 const LISTEN_BACKLOG: i32 = 4096;
 
 /// Cabeçalhos que não atravessam o proxy: hop-by-hop (RFC 9110 §7.6.1) e os que a borda define.
@@ -36,6 +38,7 @@ struct State {
     inflight: Arc<InFlightRegistry>,
     ids: RequestIdGenerator,
     breaker: Arc<CircuitBreaker>,
+    metrics: Metrics,
     active: AtomicUsize,
 }
 
@@ -61,13 +64,10 @@ pub struct Gateway {
     state: Arc<State>,
 }
 
-impl Gateway {
-    pub fn bind(config: Config) -> io::Result<Self> {
-        config.validate().map_err(io::Error::other)?;
-        let listener = TcpListener::bind(config.listen)?;
-        enlarge_backlog(&listener)?;
+impl State {
+    fn new(config: Config) -> Self {
         let inflight_ttl = config.client_timeout + config.upstream_timeout + Duration::from_secs(1);
-        let state = State {
+        Self {
             limiter: RateLimiter::new(config.rate_burst, config.rate_per_sec, 100_000),
             inflight: InFlightRegistry::new(config.inflight_capacity, inflight_ttl),
             ids: RequestIdGenerator::default(),
@@ -81,10 +81,19 @@ impl Gateway {
                 },
                 Instant::now(),
             ),
+            metrics: Metrics::default(),
             active: AtomicUsize::new(0),
             config,
-        };
-        Ok(Self { listener, state: Arc::new(state) })
+        }
+    }
+}
+
+impl Gateway {
+    pub fn bind(config: Config) -> io::Result<Self> {
+        config.validate().map_err(io::Error::other)?;
+        let listener = TcpListener::bind(config.listen)?;
+        enlarge_backlog(&listener)?;
+        Ok(Self { listener, state: Arc::new(State::new(config)) })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -158,7 +167,7 @@ fn handle(state: &State, mut client: TcpStream) {
         Ok(ok) => ok,
         Err(error) => {
             if let Some((status, message)) = error.status() {
-                respond(&mut client, &Reply::message(status, message), &Meta::new(state, None));
+                respond(state, &mut client, &Reply::message(status, message), &Meta::new(state, None));
             }
             return;
         }
@@ -166,9 +175,14 @@ fn handle(state: &State, mut client: TcpStream) {
     // X-Edge-Latency-Us mede do cabeçalho recebido até a resposta: exclui a lentidão do cliente.
     let meta = Meta::new(state, request.header("traceparent"));
 
+    // Endpoint interno: fora do rate limit e do circuit breaker, e fora de `edge_requests_total`.
+    if request.normalized_path() == METRICS_PATH {
+        return write_reply(&mut client, &metrics_reply(state, &request, peer.ip()), &meta);
+    }
+
     let _inflight = match admit(state, &request, peer.ip()) {
         Ok(guard) => guard,
-        Err(reply) => return respond(&mut client, &reply, &meta),
+        Err(reply) => return respond(state, &mut client, &reply, &meta),
     };
 
     // Circuito aberto: 503 imediato, sem ler o corpo nem tocar no PHP.
@@ -177,7 +191,7 @@ fn handle(state: &State, mut client: TcpStream) {
         Err(retry_after) => {
             let reply = Reply::message(503, "Serviço temporariamente indisponível. Tente novamente em instantes.")
                 .with_header("Retry-After", ceil_seconds(retry_after).to_string());
-            return respond(&mut client, &reply, &meta);
+            return respond(state, &mut client, &reply, &meta);
         }
     };
 
@@ -189,12 +203,25 @@ fn handle(state: &State, mut client: TcpStream) {
     }
     if let Err(error) = read_body(&mut client, &mut body, request.content_length) {
         if let Some((status, message)) = error.status() {
-            respond(&mut client, &Reply::message(status, message), &meta);
+            respond(state, &mut client, &Reply::message(status, message), &meta);
         }
         return;
     }
 
-    forward(config, &mut client, &request, &body, peer.ip(), &meta, permit);
+    forward(state, &mut client, &request, &body, peer.ip(), &meta, permit);
+}
+
+/// `GET`/`HEAD /edge/metrics`: só para o par TCP em loopback (403 para os demais).
+fn metrics_reply(state: &State, request: &Request, ip: IpAddr) -> Reply {
+    if !metrics::is_loopback_peer(ip) {
+        return Reply::message(403, "Acesso às métricas permitido apenas via loopback.");
+    }
+    if request.method != "GET" && request.method != "HEAD" {
+        return Reply::message(405, "Método não permitido.").with_header("Allow", "GET, HEAD".into());
+    }
+    let mut reply = Reply::text(200, metrics::CONTENT_TYPE, state.metrics.render(state.breaker.state()));
+    reply.omit_body = request.method == "HEAD";
+    reply
 }
 
 fn ceil_seconds(duration: Duration) -> u64 {
@@ -208,6 +235,7 @@ fn admit(state: &State, request: &Request, ip: IpAddr) -> Result<Option<InFlight
 
     for key in std::iter::once(RateKey::Ip(ip)).chain(credential.map(RateKey::Credential)) {
         if let Decision::Limited { retry_after } = state.limiter.check(key, now) {
+            state.metrics.record_rate_limited();
             return Err(Reply::message(429, "Too Many Attempts.").with_header("Retry-After", ceil_seconds(retry_after).to_string()));
         }
     }
@@ -245,10 +273,16 @@ fn read_body(client: &mut TcpStream, body: &mut Vec<u8>, length: usize) -> Resul
     }
 }
 
-fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u8], ip: IpAddr, meta: &Meta, permit: Permit) {
+fn forward(state: &State, client: &mut TcpStream, request: &Request, body: &[u8], ip: IpAddr, meta: &Meta, permit: Permit) {
+    let config = &state.config;
+    let fail = |client: &mut TcpStream, permit: Permit, kind: UpstreamError, status: u16, message: &str| {
+        permit.record(false, Instant::now());
+        state.metrics.record_upstream_error(kind);
+        respond(state, client, &Reply::message(status, message), meta);
+    };
     let mut upstream = match TcpStream::connect_timeout(&config.upstream, config.upstream_connect_timeout) {
         Ok(stream) => stream,
-        Err(_) => return upstream_failure(client, permit, meta, 502, "Upstream indisponível."),
+        Err(_) => return fail(client, permit, UpstreamError::Connect, 502, "Upstream indisponível."),
     };
     let _ = upstream.set_read_timeout(Some(config.upstream_timeout));
     let _ = upstream.set_write_timeout(Some(config.upstream_timeout));
@@ -277,28 +311,27 @@ fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u
     out.extend_from_slice(body);
 
     if upstream.write_all(&out).is_err() {
-        return upstream_failure(client, permit, meta, 502, "Falha ao enviar a requisição ao upstream.");
+        return fail(client, permit, UpstreamError::Send, 502, "Falha ao enviar a requisição ao upstream.");
     }
 
     let (head, rest) = match http::read_head(&mut upstream, MAX_RESPONSE_HEAD, Instant::now() + config.upstream_timeout) {
         Ok(ok) => ok,
-        Err(ParseError::Timeout) => return upstream_failure(client, permit, meta, 504, "Upstream não respondeu a tempo."),
-        Err(_) => return upstream_failure(client, permit, meta, 502, "Resposta inválida do upstream."),
+        Err(ParseError::Timeout) => return fail(client, permit, UpstreamError::Timeout, 504, "Upstream não respondeu a tempo."),
+        Err(_) => return fail(client, permit, UpstreamError::InvalidResponse, 502, "Resposta inválida do upstream."),
     };
     let Some((status, response_head)) = rewrite_response_head(&head, meta) else {
-        return upstream_failure(client, permit, meta, 502, "Resposta inválida do upstream.");
+        return fail(client, permit, UpstreamError::InvalidResponse, 502, "Resposta inválida do upstream.");
     };
     permit.record(status < 500, Instant::now());
+    if status >= 500 {
+        state.metrics.record_upstream_error(UpstreamError::Status5xx);
+    }
+    state.metrics.record_response(status);
 
     if client.write_all(&response_head).and_then(|()| client.write_all(&rest)).is_ok() {
         let _ = io::copy(&mut upstream, client);
     }
     let _ = client.shutdown(Shutdown::Write);
-}
-
-fn upstream_failure(client: &mut TcpStream, permit: Permit, meta: &Meta, status: u16, message: &str) {
-    permit.record(false, Instant::now());
-    respond(client, &Reply::message(status, message), meta);
 }
 
 /// Devolve o status do upstream e o cabeçalho reescrito para o cliente.
@@ -332,19 +365,29 @@ fn rewrite_response_head(head: &[u8], meta: &Meta) -> Option<(u16, Vec<u8>)> {
 
 struct Reply {
     status: u16,
+    content_type: &'static str,
     body: String,
     headers: Vec<(&'static str, String)>,
+    /// `HEAD`: mantém o `Content-Length` do corpo, mas não o envia.
+    omit_body: bool,
 }
 
 impl Reply {
+    fn json(status: u16, body: String) -> Self {
+        Self { status, content_type: "application/json", body, headers: Vec::new(), omit_body: false }
+    }
+
+    fn text(status: u16, content_type: &'static str, body: String) -> Self {
+        Self { content_type, ..Self::json(status, body) }
+    }
+
     fn message(status: u16, message: &str) -> Self {
-        Self { status, body: format!("{{\"message\":{}}}", json_string(message)), headers: Vec::new() }
+        Self::json(status, format!("{{\"message\":{}}}", json_string(message)))
     }
 
     fn validation(field: &str, message: &str) -> Self {
         let message = json_string(message);
-        let body = format!("{{\"message\":{message},\"errors\":{{{}:[{message}]}}}}", json_string(field));
-        Self { status: 422, body, headers: Vec::new() }
+        Self::json(422, format!("{{\"message\":{message},\"errors\":{{{}:[{message}]}}}}", json_string(field)))
     }
 
     fn with_header(mut self, name: &'static str, value: String) -> Self {
@@ -353,10 +396,16 @@ impl Reply {
     }
 }
 
-fn respond(client: &mut TcpStream, reply: &Reply, meta: &Meta) {
+/// Resposta gerada pela borda, contada em `edge_requests_total`.
+fn respond(state: &State, client: &mut TcpStream, reply: &Reply, meta: &Meta) {
+    state.metrics.record_response(reply.status);
+    write_reply(client, reply, meta);
+}
+
+fn write_reply(client: &mut TcpStream, reply: &Reply, meta: &Meta) {
     let mut out = Vec::with_capacity(256 + reply.body.len());
     out.extend_from_slice(format!("HTTP/1.1 {} {}\r\n", reply.status, reason(reply.status)).as_bytes());
-    push_header(&mut out, "Content-Type", b"application/json");
+    push_header(&mut out, "Content-Type", reply.content_type.as_bytes());
     push_header(&mut out, "Content-Length", reply.body.len().to_string().as_bytes());
     push_header(&mut out, "Cache-Control", b"no-store");
     push_header(&mut out, "X-Content-Type-Options", b"nosniff");
@@ -365,7 +414,9 @@ fn respond(client: &mut TcpStream, reply: &Reply, meta: &Meta) {
     }
     push_edge_headers(&mut out, meta);
     out.extend_from_slice(b"Connection: close\r\n\r\n");
-    out.extend_from_slice(reply.body.as_bytes());
+    if !reply.omit_body {
+        out.extend_from_slice(reply.body.as_bytes());
+    }
 
     if client.write_all(&out).is_ok() {
         close_gracefully(client);
@@ -383,7 +434,7 @@ fn close_gracefully(client: &mut TcpStream) {
 fn reject_overloaded(mut stream: TcpStream, state: &State) {
     let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
     let reply = Reply::message(503, "Gateway sobrecarregado.").with_header("Retry-After", "1".into());
-    respond(&mut stream, &reply, &Meta::new(state, None));
+    respond(state, &mut stream, &reply, &Meta::new(state, None));
 }
 
 fn push_edge_headers(out: &mut Vec<u8>, meta: &Meta) {
@@ -422,8 +473,11 @@ fn json_string(value: &str) -> String {
 
 fn reason(status: u16) -> &'static str {
     match status {
+        200 => "OK",
         400 => "Bad Request",
         408 => "Request Timeout",
+        403 => "Forbidden",
+        405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
@@ -454,6 +508,37 @@ mod tests {
         assert!(out.contains("X-Edge-Latency-Us: ") && out.ends_with("Connection: close\r\n\r\n"));
         assert!(rewrite_response_head(b"garbage\r\n\r\n", &meta).is_none());
         assert_eq!(rewrite_response_head(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", &meta).map(|r| r.0), Some(503));
+    }
+
+    fn request(raw: &str) -> Request {
+        http::parse_request(raw.as_bytes(), 1024).unwrap()
+    }
+
+    #[test]
+    fn metrics_are_served_only_to_loopback_peers() {
+        let state = State::new(Config::default());
+        state.metrics.record_response(201);
+        let get = request("GET /edge/metrics HTTP/1.1\r\nHost: edge\r\n\r\n");
+
+        for ip in ["10.0.0.1", "192.0.2.2", "::ffff:172.17.0.1", "2001:db8::1"] {
+            let reply = metrics_reply(&state, &get, ip.parse().unwrap());
+            assert_eq!((reply.status, reply.content_type), (403, "application/json"), "{ip}");
+            assert!(!reply.body.contains("edge_requests_total"));
+        }
+        for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            let reply = metrics_reply(&state, &get, ip.parse().unwrap());
+            assert_eq!((reply.status, reply.content_type), (200, metrics::CONTENT_TYPE), "{ip}");
+            assert!(reply.body.contains("edge_requests_total{code=\"201\"} 1\n") && !reply.omit_body);
+        }
+
+        let localhost = "127.0.0.1".parse().unwrap();
+        let head = metrics_reply(&state, &request("HEAD /edge/metrics HTTP/1.1\r\nHost: edge\r\n\r\n"), localhost);
+        assert!(head.status == 200 && head.omit_body);
+        let post = metrics_reply(&state, &request("POST /edge/metrics HTTP/1.1\r\nHost: edge\r\nContent-Length: 0\r\n\r\n"), localhost);
+        assert_eq!(post.status, 405);
+        assert_eq!(post.headers, vec![("Allow", "GET, HEAD".to_string())]);
+        // Método inválido de fora continua 403: não revela o endpoint.
+        assert_eq!(metrics_reply(&state, &request("POST /edge/metrics HTTP/1.1\r\nHost: edge\r\nContent-Length: 0\r\n\r\n"), "10.0.0.1".parse().unwrap()).status, 403);
     }
 
     #[test]

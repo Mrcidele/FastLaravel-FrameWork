@@ -9,7 +9,7 @@ Visão geral, endpoints e variáveis de ambiente: `README.md`.
 ```
 cliente ──► :8080 rust/edge_gateway (std only)            ← única porta publicada
               rate limit · Idempotency-Key 422/409 · circuit breaker 503 · traceparent/X-Trace-Id
-              X-Request-Id · X-Edge-Latency-Us
+              X-Request-Id · X-Edge-Latency-Us · GET /edge/metrics (Prometheus, só loopback; 403 fora)
             ──► 127.0.0.1:8000 Laravel 13 (Octane/FrankenPHP → FrankenPHP php-server → artisan serve)
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
                   RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
@@ -57,6 +57,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
 | Ops | `app/Services/Ops/`, `app/DTOs/Ops/`, `app/Http/Resources/Ops/` | Saúde operacional (`OpsHealthService`); contrato em `docs/openapi.yaml` |
 | SDK | `sdk/php/src/` (`FastLaravel\LedgerSdk\`), `sdk/typescript/src/client.ts` | Clientes tipados da API; vetores de assinatura em `sdk/test-vectors/` |
+| Logging | `app/Logging/Ops/` | Processors do Monolog (`StructuredContextProcessor` do canal `json_structured`) |
 | Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
@@ -91,6 +92,16 @@ Redirects não são seguidos; resposta não-2xx ou falha de conexão/timeout inc
 1, 2, 4 e 8 min; na 5ª falha vira `failed` (dead letter, log `error`). Config em `config/finance.php`
 (`WEBHOOK_TARGET_URL`, `WEBHOOK_SIGNING_SECRET`, `WEBHOOK_TIMEOUT`); sem URL ou segredo nada é enviado.
 
+Logs estruturados (`config/logging.php`, canal `json_structured`, ativado com `LOG_CHANNEL=json_structured`, padrão no
+`docker-compose.yml`): driver `monolog`, `StreamHandler` em `LOG_JSON_STREAM` (padrão `php://stderr`), `JsonFormatter`
+(uma linha JSON por registro) e os processors `PsrLogMessageProcessor` e `App\Logging\Ops\StructuredContextProcessor`.
+O `trace_id` chega em `context` pelo `Log::shareContext()`; o processor grava em `extra` o `execution` (`http`, `queue`,
+`scheduler` ou `cli`: `LOG_EXECUTION_CONTEXT`, lida com `getenv()` a cada processo para valer com `config:cache`, definida
+por programa no `docker/supervisord.conf`; sem ela, `runningInConsole()` + `argv[1]` (`queue:*`, `schedule:*`, `octane:*`))
+e o `user_id` (só o identificador, nunca e-mail/nome/token). O usuário é lido a cada registro, só se o `auth` já foi
+resolvido e um guard já autenticou (`hasResolvedGuards()` + `hasUser()`): o log nunca dispara autenticação nem guarda
+estado entre requisições (Octane), e qualquer exceção ali é engolida. Comandos de `Schedule::command()` rodam em
+subprocesso com saída em `/dev/null`: o que eles logam em stderr não aparece no container.
 Trace no Laravel: `TraceContextMiddleware` (global, `prepend` em `bootstrap/app.php`) lê o trace-id do
 `traceparent` repassado pelo gateway (formato W3C validado; ausente/inválido → 32 hex aleatórios), faz
 `Log::shareContext(['trace_id' => ...])` a cada requisição e devolve `X-Trace-Id` (inclusive em erros).
@@ -192,6 +203,14 @@ com o upstream ou status ≥500 (4xx conta como sucesso). Abre com `EDGE_CB_FAIL
 consecutivas ou taxa > `EDGE_CB_FAILURE_RATE` (0.5) com ≥ `EDGE_CB_MIN_REQUESTS` (10) na janela deslizante
 `EDGE_CB_WINDOW_MS` (10000); aberto responde 503 com `Retry-After` sem tocar o upstream por `EDGE_CB_OPEN_MS`
 (15000); depois Half-Open libera uma única sonda (as demais recebem 503): status <500 fecha, falha reabre.
+Métricas (`src/metrics.rs`, `Metrics` em `State`): `GET`/`HEAD /edge/metrics` (caminho normalizado) é tratado antes do
+rate limit e do circuit breaker e nunca chega ao upstream; só responde ao par TCP em loopback (`127.0.0.0/8`, `::1`,
+`::ffff:127.x`, `is_loopback_peer()`; cabeçalhos como `X-Forwarded-For` não contam), os demais recebem 403 JSON; outro
+método de loopback → 405 com `Allow`. Texto Prometheus 0.0.4: `edge_requests_total{code}` (toda resposta enviada ao
+cliente, da borda via `respond()` ou do upstream; o próprio `/edge/metrics` não conta), `edge_rate_limited_total` (429 do
+token bucket), `edge_circuit_breaker_state` (gauge `0` closed, `1` open, `2` half_open, de `CircuitBreaker::state()`) e
+`edge_upstream_errors_total{kind}` (`connect`, `send`, `timeout`, `invalid_response`, `status_5xx`: as mesmas falhas que o
+breaker conta). Contadores em memória, zerados a cada reinício do gateway.
 O Laravel continua sendo a fonte da verdade da idempotência. `bootstrap/app.php` confia em proxies só em
 loopback (`trustProxies`), para o `throttle` por IP enxergar o cliente real.
 Build/execução: `cargo build --release` e `rust/edge_gateway/target/release/edge_gateway`.
@@ -327,7 +346,8 @@ O Clippy 1.85 tem lints que versões novas não têm (ex.: `format_collect`, `pr
 (`docker/start-http.sh` em `127.0.0.1:8000`: Octane/FrankenPHP se `laravel/octane` estiver instalado,
 senão `frankenphp php-server`, senão `php artisan serve`), `rust-edge-gateway` (`0.0.0.0:8080` →
 `127.0.0.1:8000`, via `EDGE_LISTEN`/`EDGE_UPSTREAM`), `laravel-worker` (2 processos) e
-`laravel-scheduler` (`schedule:work`). Os scripts usam `exec` para o supervisord sinalizar o processo final.
+`laravel-scheduler` (`schedule:work`). Os scripts usam `exec` para o supervisord sinalizar o processo final. Os programas
+PHP definem `LOG_EXECUTION_CONTEXT` (`http`, `queue`, `scheduler`) para o campo `extra.execution` dos logs JSON.
 
 ## Docker
 
@@ -344,6 +364,13 @@ senão `frankenphp php-server`, senão `php artisan serve`), `rust-edge-gateway`
   e volumes `postgres-data`/`redis-data`. Obrigatórias no `.env` do host: `APP_KEY`, `DB_PASSWORD`,
   `LEDGER_HMAC_KEYS`, `API_SIGNING_SECRET` (o compose falha sem elas). Migrations não rodam sozinhas:
   `docker compose exec app php artisan migrate --force`.
+- Observabilidade (`profiles: ["observability"]`, fora do boot padrão; `docker compose --profile observability up -d`):
+  `prometheus` (`prom/prometheus:v3.5.0`, `network_mode: "service:app"` para coletar `127.0.0.1:8080/edge/metrics` por
+  loopback; config em `docker/observability/prometheus.yml`, scrape de 15s, volume `prometheus-data`, retenção
+  `PROMETHEUS_RETENTION`; a 9090 fica só na rede interna) e `grafana` (`grafana/grafana:12.1.0`, `127.0.0.1:${GRAFANA_PORT:-3000}`,
+  datasource provisionado em `docker/observability/grafana/provisioning/` apontando para `http://app:9090`, volume
+  `grafana-data`, `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD`). Sem `:?` nessas variáveis: o compose interpola o arquivo
+  inteiro, mesmo sem o profile ativo.
 
 ## Instalação offline do PHPStan (Composer com 403 do GitHub)
 

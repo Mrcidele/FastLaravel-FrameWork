@@ -3,12 +3,14 @@
 //! Antes de acordar um worker PHP, a borda aplica: token bucket por IP e por credencial (429),
 //! formato do `Idempotency-Key` em `POST /api/v1/transfers` (422), bloqueio de duplicatas em voo
 //! (409) e circuit breaker do upstream (503). Propaga W3C `traceparent` e toda resposta leva
-//! `X-Request-Id` (UUIDv7), `X-Trace-Id` e `X-Edge-Latency-Us`.
+//! `X-Request-Id` (UUIDv7), `X-Trace-Id` e `X-Edge-Latency-Us`. `GET /edge/metrics` (só loopback)
+//! expõe os contadores no formato do Prometheus.
 
 pub mod circuit_breaker;
 pub mod config;
 pub mod http;
 pub mod idempotency;
+pub mod metrics;
 mod proxy;
 pub mod rate_limit;
 pub mod request_id;

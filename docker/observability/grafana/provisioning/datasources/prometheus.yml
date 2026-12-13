@@ -1,0 +1,11 @@
+# O Prometheus escuta na rede do serviço `app` (network_mode: service:app), por isso o host é `app`.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://app:9090
+    isDefault: true
+    editable: false

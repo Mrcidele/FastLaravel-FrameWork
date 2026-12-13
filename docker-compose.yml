@@ -14,7 +14,7 @@ services:
       APP_DEBUG: "false"
       APP_KEY: ${APP_KEY:?defina APP_KEY no .env}
       APP_URL: ${APP_URL:-http://localhost:8080}
-      LOG_CHANNEL: stderr
+      LOG_CHANNEL: ${LOG_CHANNEL:-json_structured} # uma linha JSON por log em stderr (trace_id, execution, user_id)
       DB_CONNECTION: pgsql
       DB_HOST: postgres
       DB_READ_HOST: ${DB_READ_HOST:-}
@@ -76,6 +76,45 @@ services:
       timeout: 3s
       retries: 10
 
+  # Observabilidade (opcional): docker compose --profile observability up -d
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    # Mesmo namespace de rede do app: o scrape de 127.0.0.1:8080/edge/metrics é loopback (fora dele, 403).
+    # A porta 9090 fica só na rede interna do compose (o Grafana a lê em http://app:9090).
+    network_mode: "service:app"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+    volumes:
+      - ./docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    depends_on:
+      - app
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000" # só no host local
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
 volumes:
   postgres-data:
   redis-data:
+  prometheus-data:
+  grafana-data:
