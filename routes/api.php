@@ -34,6 +34,15 @@ Route::prefix('v1')->group(function (): void {
         ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1,withdrawal'])
         ->name('api.v1.withdrawals.store');
 
+    // Carteira adicional em outra moeda (idempotente por moeda: a existente volta com 200).
+    Route::post('/wallets', [WalletController::class, 'store'])
+        ->middleware(['auth:sanctum', 'throttle:10,1,wallets'])
+        ->name('api.v1.wallets.store');
+
+    Route::post('/wallets/exchange', [WalletController::class, 'exchange'])
+        ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1,exchange'])
+        ->name('api.v1.wallets.exchange');
+
     // Prefixo "wallet": sem ele o contador por usuário seria o mesmo das rotas de transferência.
     Route::middleware(['auth:sanctum', 'throttle:60,1,wallet'])->group(function (): void {
         Route::get('/wallet', [WalletController::class, 'show'])->name('api.v1.wallet.show');

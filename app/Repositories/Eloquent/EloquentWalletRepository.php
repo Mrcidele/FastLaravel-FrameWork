@@ -22,14 +22,31 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
         private RustLedgerBridge $ledgerBridge,
     ) {}
 
-    public function findByUserIdForUpdate(int $userId): ?Wallet
+    public function findByUserIdForUpdate(int $userId, ?string $currency = null): ?Wallet
     {
-        return $this->model->newQuery()->where('user_id', $userId)->lockForUpdate()->first();
+        return $this->model->newQuery()
+            ->where('user_id', $userId)
+            ->when($currency !== null, static fn ($query) => $query->where('currency', $currency))
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->first();
     }
 
     public function findByUserId(int $userId): ?Wallet
     {
-        return $this->model->newQuery()->where('user_id', $userId)->first();
+        return $this->model->newQuery()->where('user_id', $userId)->orderBy('id')->first();
+    }
+
+    public function findByUserIdAndCurrenciesForUpdate(int $userId, array $currencies): array
+    {
+        return $this->model->newQuery()
+            ->where('user_id', $userId)
+            ->whereIn('currency', $currencies)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('currency')
+            ->all();
     }
 
     public function paginateLedgerEntries(int $walletId, ?EntryType $type = null, int $perPage = 25, ?string $cursor = null): CursorPaginator
@@ -49,11 +66,8 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
 
     public function firstOrCreateForUser(int $userId, string $currency): Wallet
     {
-        // firstOrCreate usa createOrFirst: uma corrida na constraint unique(user_id) devolve a existente.
-        return $this->model->newQuery()->firstOrCreate(
-            ['user_id' => $userId],
-            ['currency' => $currency],
-        );
+        // firstOrCreate usa createOrFirst: uma corrida na constraint unique(user_id, currency) devolve a existente.
+        return $this->model->newQuery()->firstOrCreate(['user_id' => $userId, 'currency' => $currency]);
     }
 
     public function findTwoForUpdateOrdered(int $firstUserId, int $secondUserId): array
@@ -61,8 +75,14 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
         $ids = [$firstUserId, $secondUserId];
         sort($ids);
 
-        return $this->model->newQuery()
+        // Carteira principal = a de menor id de cada usuário.
+        $primaryIds = $this->model->newQuery()->toBase()
+            ->selectRaw('MIN(id)')
             ->whereIn('user_id', $ids)
+            ->groupBy('user_id');
+
+        return $this->model->newQuery()
+            ->whereIn('id', $primaryIds)
             ->orderBy('user_id')
             ->lockForUpdate()
             ->get()

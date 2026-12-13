@@ -135,6 +135,104 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+  /api/v1/wallets:
+    post:
+      tags: [Wallet]
+      operationId: createWallet
+      summary: Abre uma carteira adicional em outra moeda
+      description: |
+        Uma carteira por moeda (`unique(user_id, currency)`). Idempotente por moeda: pedir uma moeda que o
+        usuário já tem devolve a carteira existente com 200.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWalletRequest'
+      responses:
+        '201':
+          description: Carteira criada com saldo zero.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Wallet'
+        '200':
+          description: O usuário já tinha carteira nessa moeda; devolve a existente.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Wallet'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/wallets/exchange:
+    post:
+      tags: [Wallet]
+      operationId: exchangeCurrency
+      summary: Câmbio entre duas carteiras do usuário
+      description: |
+        `converted_cents = ⌊amount_cents × rate_micros / 1.000.000⌋` (aritmética decimal exata, sem float).
+        Debita a origem e credita a destino com o mesmo `reference_id` e publica `wallet.exchanged`.
+        Mesma moeda, moeda sem carteira, saldo insuficiente ou valor convertido abaixo de 1 centavo → 422.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeRequest'
+      responses:
+        '201':
+          description: Câmbio concluído.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Exchange'
+        '200':
+          description: Repetição com a mesma `Idempotency-Key`; devolve o câmbio original.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Exchange'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /api/v1/transfers:
     post:
       tags: [Transfers]
@@ -567,6 +665,9 @@ components:
       type: string
       pattern: '^[A-Z]{3}$'
       examples: [BRL]
+    SupportedCurrency:
+      type: string
+      enum: [BRL, USD, EUR]
     EntryType:
       type: string
       enum: [credit, debit]
@@ -621,6 +722,51 @@ components:
           type: integer
         currency:
           $ref: '#/components/schemas/Currency'
+    CreateWalletRequest:
+      type: object
+      required: [currency]
+      properties:
+        currency:
+          $ref: '#/components/schemas/SupportedCurrency'
+    ExchangeRequest:
+      type: object
+      required: [from_currency, to_currency, amount_cents, rate_micros]
+      properties:
+        from_currency:
+          $ref: '#/components/schemas/SupportedCurrency'
+        to_currency:
+          $ref: '#/components/schemas/SupportedCurrency'
+        amount_cents:
+          $ref: '#/components/schemas/Cents'
+        rate_micros:
+          type: integer
+          minimum: 1
+          maximum: 1000000000000
+          description: 'Taxa (unidades de destino por unidade de origem) × 1.000.000. Ex.: 0,181818 → 181818.'
+    Exchange:
+      type: object
+      required: [reference_id, from_currency, to_currency, amount_cents, converted_cents, rate_micros,
+        from_balance_after_cents, to_balance_after_cents, exchanged_at]
+      properties:
+        reference_id:
+          type: string
+          format: uuid
+        from_currency:
+          $ref: '#/components/schemas/SupportedCurrency'
+        to_currency:
+          $ref: '#/components/schemas/SupportedCurrency'
+        amount_cents:
+          type: integer
+        converted_cents:
+          type: integer
+        rate_micros:
+          type: integer
+        from_balance_after_cents:
+          type: integer
+        to_balance_after_cents:
+          type: integer
+        exchanged_at:
+          $ref: '#/components/schemas/Timestamp'
     LedgerEntry:
       type: object
       required: [reference_id, type, amount_cents, balance_after_cents, description, created_at]

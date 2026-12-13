@@ -14,6 +14,8 @@ use FastLaravel\LedgerSdk\Exceptions\TransportException;
 use FastLaravel\LedgerSdk\Exceptions\UnexpectedResponseException;
 use FastLaravel\LedgerSdk\Exceptions\ValidationException;
 use FastLaravel\LedgerSdk\Models\EntryType;
+use FastLaravel\LedgerSdk\Models\Exchange;
+use FastLaravel\LedgerSdk\Models\ExchangeInput;
 use FastLaravel\LedgerSdk\Models\LedgerEntryPage;
 use FastLaravel\LedgerSdk\Models\OpsHealth;
 use FastLaravel\LedgerSdk\Models\Refund;
@@ -107,6 +109,30 @@ final readonly class LedgerEdgeClient
         $response = $this->send('POST', '/api/v1/withdrawals', $input->toPayload(), $key, $traceparent);
 
         return new WriteResult(Withdrawal::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
+    }
+
+    /**
+     * Abre a carteira na moeda (BRL, USD ou EUR); se o usuário já a tem, devolve a existente com replayed = true.
+     *
+     * @return WriteResult<Wallet>
+     */
+    public function createWallet(string $currency, ?string $idempotencyKey = null, ?string $traceparent = null): WriteResult
+    {
+        $key = $idempotencyKey ?? self::uuidV4();
+        $response = $this->send('POST', '/api/v1/wallets', ['currency' => $currency], $key, $traceparent);
+
+        return new WriteResult(Wallet::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
+    }
+
+    /**
+     * @return WriteResult<Exchange>
+     */
+    public function exchangeCurrency(ExchangeInput $input, ?string $idempotencyKey = null, ?string $traceparent = null): WriteResult
+    {
+        $key = $idempotencyKey ?? self::uuidV4();
+        $response = $this->send('POST', '/api/v1/wallets/exchange', $input->toPayload(), $key, $traceparent);
+
+        return new WriteResult(Exchange::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
     }
 
     /**

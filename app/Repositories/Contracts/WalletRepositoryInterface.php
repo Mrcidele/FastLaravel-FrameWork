@@ -13,12 +13,24 @@ use Illuminate\Contracts\Pagination\CursorPaginator;
 
 interface WalletRepositoryInterface
 {
-    public function findByUserIdForUpdate(int $userId): ?Wallet;
+    /**
+     * Carteira principal do usuário (a mais antiga, criada no cadastro) ou, com $currency, a carteira
+     * nessa moeda; travada com lockForUpdate.
+     */
+    public function findByUserIdForUpdate(int $userId, ?string $currency = null): ?Wallet;
 
     /**
-     * Leitura sem trava (pode ir para a réplica de leitura).
+     * Carteira principal do usuário (a mais antiga), sem trava (pode ir para a réplica de leitura).
      */
     public function findByUserId(int $userId): ?Wallet;
+
+    /**
+     * Trava as carteiras do usuário nas moedas pedidas, sempre em ordem crescente de wallets.id.
+     *
+     * @param  list<string>  $currencies
+     * @return array<string, Wallet> indexado pela moeda
+     */
+    public function findByUserIdAndCurrenciesForUpdate(int $userId, array $currencies): array;
 
     /**
      * Extrato da carteira do mais recente para o mais antigo, paginado por cursor (id desc).
@@ -33,12 +45,13 @@ interface WalletRepositoryInterface
     public function findUserIdByWalletId(int $walletId): int;
 
     /**
-     * Idempotente: devolve a carteira existente ou cria uma com saldo zero.
+     * Idempotente: devolve a carteira do usuário nessa moeda ou cria uma com saldo zero
+     * (wasRecentlyCreated indica se foi criada agora).
      */
     public function firstOrCreateForUser(int $userId, string $currency): Wallet;
 
     /**
-     * Trava as duas carteiras sempre em ordem crescente de user_id (previne deadlock cruzado).
+     * Trava a carteira principal de cada usuário, sempre em ordem crescente de user_id (previne deadlock cruzado).
      *
      * @return array<int, Wallet> indexado por user_id
      */

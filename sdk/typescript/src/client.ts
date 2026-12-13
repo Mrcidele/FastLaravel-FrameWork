@@ -12,6 +12,9 @@
 
 export type EntryType = 'credit' | 'debit';
 
+/** Moedas em que o usuário pode abrir carteira (uma por moeda). */
+export type SupportedCurrency = 'BRL' | 'USD' | 'EUR';
+
 export interface Wallet {
     balance_cents: number;
     currency: string;
@@ -73,6 +76,27 @@ export interface Withdrawal {
     status: 'pending';
     balance_after_cents: number;
     requested_at: string | null;
+}
+
+export interface ExchangeInput {
+    from_currency: SupportedCurrency;
+    to_currency: SupportedCurrency;
+    amount_cents: number;
+    /** Taxa × 1.000.000 (inteiro): 0,181818 → 181818. */
+    rate_micros: number;
+}
+
+export interface Exchange {
+    reference_id: string;
+    from_currency: SupportedCurrency;
+    to_currency: SupportedCurrency;
+    amount_cents: number;
+    /** ⌊amount_cents × rate_micros / 1.000.000⌋, calculado pelo servidor. */
+    converted_cents: number;
+    rate_micros: number;
+    from_balance_after_cents: number;
+    to_balance_after_cents: number;
+    exchanged_at: string | null;
 }
 
 export interface DatabaseConnectionStatus {
@@ -269,6 +293,24 @@ export class LedgerEdgeClient {
 
     async requestWithdrawal(input: WithdrawalInput, options: WriteOptions = {}): Promise<WriteResult<Withdrawal>> {
         return this.#write<Withdrawal>('/api/v1/withdrawals', { amount_cents: input.amount_cents, destination: input.destination }, options);
+    }
+
+    /** Abre a carteira na moeda; se o usuário já a tem, devolve a existente com `replayed = true` (HTTP 200). */
+    async createWallet(currency: SupportedCurrency, options: WriteOptions = {}): Promise<WriteResult<Wallet>> {
+        return this.#write<Wallet>('/api/v1/wallets', { currency }, options);
+    }
+
+    async exchangeCurrency(input: ExchangeInput, options: WriteOptions = {}): Promise<WriteResult<Exchange>> {
+        if (!Number.isSafeInteger(input.amount_cents) || !Number.isSafeInteger(input.rate_micros)) {
+            throw new TypeError('amount_cents e rate_micros devem ser inteiros.');
+        }
+
+        return this.#write<Exchange>('/api/v1/wallets/exchange', {
+            from_currency: input.from_currency,
+            to_currency: input.to_currency,
+            amount_cents: input.amount_cents,
+            rate_micros: input.rate_micros,
+        }, options);
     }
 
     /** 503 com corpo de saúde não lança: devolve OpsHealth com status "degraded". */

@@ -15,6 +15,7 @@ use FastLaravel\LedgerSdk\Exceptions\UnexpectedResponseException;
 use FastLaravel\LedgerSdk\Exceptions\ValidationException;
 use FastLaravel\LedgerSdk\LedgerEdgeClient;
 use FastLaravel\LedgerSdk\Models\EntryType;
+use FastLaravel\LedgerSdk\Models\ExchangeInput;
 use FastLaravel\LedgerSdk\Models\TransferInput;
 use FastLaravel\LedgerSdk\Models\WithdrawalInput;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -132,6 +133,31 @@ final class LedgerEdgeClientTest extends TestCase
             $this->assertSame($request->method() === 'POST', $request->hasHeader('X-Signature'));
             $this->assertSame($request->method() === 'POST', $request->hasHeader('Idempotency-Key'));
         }
+    }
+
+    public function test_multi_currency_wallet_and_exchange_through_the_real_api(): void
+    {
+        $client = $this->client();
+
+        $usd = $client->createWallet('USD');
+        $this->assertFalse($usd->replayed);
+        $this->assertSame(['balanceCents' => 0, 'currency' => 'USD'], (array) $usd->data);
+        $this->assertTrue($client->createWallet('USD')->replayed, 'moeda já aberta volta com 200');
+
+        $exchange = $client->exchangeCurrency(new ExchangeInput('BRL', 'USD', 2_000, 181_818));
+        $this->assertFalse($exchange->replayed);
+        $this->assertSame(363, $exchange->data->convertedCents);
+        $this->assertSame(8_000, $exchange->data->fromBalanceAfterCents);
+        $this->assertSame(363, $exchange->data->toBalanceAfterCents);
+        $this->assertSame('{"from_currency":"BRL","to_currency":"USD","amount_cents":2000,"rate_micros":181818}', end($this->sent)->body());
+
+        $replay = $client->exchangeCurrency(new ExchangeInput('BRL', 'USD', 2_000, 181_818), $exchange->idempotencyKey);
+        $this->assertTrue($replay->replayed);
+        $this->assertSame($exchange->data->referenceId, $replay->data->referenceId);
+
+        $e = $this->catch(fn () => $client->exchangeCurrency(new ExchangeInput('BRL', 'BRL', 1, 1_000_000)));
+        $this->assertInstanceOf(ValidationException::class, $e);
+        $this->assertSame(['to_currency'], array_keys($e->errors));
     }
 
     public function test_typed_errors_from_the_real_api(): void

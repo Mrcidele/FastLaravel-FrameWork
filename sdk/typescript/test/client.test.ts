@@ -128,6 +128,30 @@ test('estorno assina "{}" no path com o referenceId; referenceId inválido nem s
     assert.equal(sent.length, 1);
 });
 
+test('câmbio envia campos inteiros em ordem fixa e assinados; createWallet com 200 = replayed', async () => {
+    const exchangeData = {
+        reference_id: transferData.reference_id, from_currency: 'BRL', to_currency: 'USD', amount_cents: 10000, converted_cents: 1818,
+        rate_micros: 181818, from_balance_after_cents: 0, to_balance_after_cents: 1818, exchanged_at: null,
+    };
+    const { client, sent } = fake(201, { data: exchangeData });
+
+    const result = await client.exchangeCurrency({ rate_micros: 181818, amount_cents: 10000, to_currency: 'USD', from_currency: 'BRL' });
+
+    assert.equal(result.data.converted_cents, 1818);
+    assert.equal(sent[0]?.url, 'http://edge.test/api/v1/wallets/exchange');
+    assert.equal(sent[0]?.body, '{"from_currency":"BRL","to_currency":"USD","amount_cents":10000,"rate_micros":181818}');
+    const ts = sent[0]?.headers['X-Timestamp'] ?? '';
+    const expected = createHmac('sha256', SECRET).update(`${ts}.POST./api/v1/wallets/exchange.${sent[0]?.body}`).digest('hex');
+    assert.equal(sent[0]?.headers['X-Signature'], expected);
+    await assert.rejects(client.exchangeCurrency({ from_currency: 'BRL', to_currency: 'USD', amount_cents: 1, rate_micros: 0.5 }), TypeError);
+    assert.equal(sent.length, 1);
+
+    const wallet = fake(200, { data: { balance_cents: 0, currency: 'USD' } });
+    const opened = await wallet.client.createWallet('USD');
+    assert.equal(opened.replayed, true);
+    assert.equal(wallet.sent[0]?.body, '{"currency":"USD"}');
+});
+
 test('erros tipados por status', async () => {
     const cases: Array<[number, Record<string, string>, unknown, typeof LedgerEdgeError]> = [
         [401, {}, { message: 'Assinatura inválida.' }, AuthenticationError],

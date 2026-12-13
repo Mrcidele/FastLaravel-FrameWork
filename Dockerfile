@@ -18,12 +18,13 @@ RUN cargo build --release --offline --manifest-path ledger_engine/Cargo.toml \
 # ---------------------------------------------------------------------------------------------
 FROM dunglas/frankenphp:php8.4 AS runtime
 
+# bcmath: câmbio em aritmética decimal exata (ExchangeCurrencyService).
 # ffi.enable=true: o worker HTTP (SAPI FrankenPHP, não CLI) também usa o motor Rust do ledger.
 # hadolint ignore=DL3008
 RUN apt-get update \
  && apt-get install -y --no-install-recommends supervisor curl unzip \
  && rm -rf /var/lib/apt/lists/* \
- && install-php-extensions pdo_pgsql pcntl ffi redis zip \
+ && install-php-extensions pdo_pgsql pcntl ffi redis zip bcmath \
  && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
  && printf 'ffi.enable=true\n' > "$PHP_INI_DIR/conf.d/zz-ledger-ffi.ini"
 

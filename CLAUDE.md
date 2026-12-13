@@ -65,7 +65,25 @@ Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/
 as de UPDATE/DELETE; em outros drivers só a camada Eloquent protege). O saldo só muda via
 `WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
 (`lockForUpdate`) sempre em ordem crescente de `user_id` e mesma moeda. A carteira BRL é criada
-pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered`.
+pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered` (só se o usuário ainda não tiver carteira).
+Multi-moeda: `unique(user_id, currency)` em `wallets` (migration `make_wallets_unique_per_currency`), moedas em
+`App\Enums\Finance\Currency` (`BRL`, `USD`, `EUR`). `POST /api/v1/wallets` (`auth:sanctum` + `throttle:10,1,wallets`;
+`CreateWalletRequest` → `CreateWalletDTO` → `CreateWalletService` → `WalletResource`) abre carteira com saldo zero; idempotente
+por moeda (`firstOrCreateForUser`): nova → 201, já existente → 200 inalterada. Carteira principal = a de menor `id` (a do
+cadastro): transferência, estorno, saque, `GET /wallet` e extrato continuam nela (`findByUserId`, `findByUserIdForUpdate()`
+sem moeda, `findTwoForUpdateOrdered` via `MIN(id)` por usuário); o depósito credita a carteira da moeda informada
+(`findByUserIdForUpdate($userId, $currency)`; sem carteira nessa moeda → 422).
+Câmbio (`POST /api/v1/wallets/exchange`, assinatura + `auth:sanctum` + `throttle:20,1,exchange` + `Idempotency-Key`):
+`ExchangeCurrencyRequest` (`from_currency`/`to_currency` no enum, `different`; `amount_cents` 1–100000000; `rate_micros`
+inteiro 1–10¹², taxa × 1.000.000) → `ExchangeCurrencyDTO` → `ExchangeCurrencyService` → `ExchangeResource`.
+`converted_cents = ExchangeCurrencyService::convert()` = ⌊amount × rate_micros / 1.000.000⌋ com `bcmul`/`bcdiv` escala 0
+(nenhum `float`; o produto chega a 10²⁰ e estouraria o int64; o resto de centavo fica na origem); < 1 centavo →
+`InvalidExchangeException` (422). Em `DB::transaction()`: `findByUserIdAndCurrenciesForUpdate()` trava as duas carteiras
+do usuário em ordem crescente de `wallets.id`, sem carteira em uma das moedas → 422, saldo < valor → 422,
+`appendLedgerEntry(DEBIT)` na origem e `(CREDIT)` na destino com o mesmo `reference_id` UUIDv7 (chaves
+`{Idempotency-Key}:exchange_debit`/`:exchange_credit`; cada lançamento encadeado na cadeia HMAC da própria carteira) e
+outbox `wallet.exchanged`. Repetição → 200; mesma chave com outra moeda/valor/valor convertido → 409. A taxa vem do
+cliente: não há cotação no servidor. Exige a extensão `bcmath` (Dockerfile e CI).
 Transferências: cada transferência grava um registro em `transfers` (status `PaymentStatus`) na mesma
 transação dos lançamentos. Mudança de status só via `TransferRepositoryInterface`, validada por
 `PaymentStatus::canTransitionTo()` (transição inválida → `InvalidTransferStateException`, HTTP 409).
@@ -78,7 +96,8 @@ só no formato; a própria chave (e-mail/telefone do usuário) → 422 de valida
 via `UserRepositoryInterface::findByKey()` (telefone compartilhado é ambíguo → null; índice em `users.phone`);
 chave inexistente, ambígua ou sem carteira → `InvalidRecipientKeyException` (422, mensagem única, sem
 enumeração). A resposta traz `to_key` no lugar de `to_user_id`.
-Ordem global de locks: `transfers` (quando houver) → `wallets` por `user_id` crescente.
+Ordem global de locks: `transfers` (quando houver) → `wallets` por (`user_id`, `id`) crescente (o câmbio trava só
+carteiras de um usuário, por `id`).
 Tipos de atributos com cast (enums, datas) são declarados com `@property` no Model para o Larastan.
 
 Webhooks (Transactional Outbox): `TransferFundsService` e `RefundTransferService` gravam em `outbox_webhooks`
@@ -120,12 +139,12 @@ Cash-in (`POST /api/v1/webhooks/deposits`, sem `auth:sanctum`: a assinatura `:de
 `ProcessDepositRequest` → `ProcessDepositDTO` → `ProcessDepositService`. Idempotência por `external_transaction_id`
 (chave do ledger `deposit:{id}`, `max:56`; a `Idempotency-Key` não é exigida): mesma entrega → 200 com o
 lançamento original; mesmo id com outro usuário/valor/moeda → 409. Em `DB::transaction()`: `findByUserIdForUpdate`
-(sem carteira → 422), moeda igual à da carteira, `appendLedgerEntry(CREDIT)` e outbox `deposit.completed`.
+na moeda do depósito (sem carteira nessa moeda → 422), `appendLedgerEntry(CREDIT)` e outbox `deposit.completed`.
 Cash-out (`POST /api/v1/withdrawals`, assinatura + `auth:sanctum` + `throttle:20,1,withdrawal` + `Idempotency-Key`):
 `WithdrawalRequest` → `RequestWithdrawalDTO` → `RequestWithdrawalService`. Em `DB::transaction()`: trava a carteira,
 saldo < valor → `InsufficientFundsException` (422), `appendLedgerEntry(DEBIT)` imediato (bloqueio preventivo contra
 gasto duplo enquanto o pagamento externo processa; chave `{Idempotency-Key}:withdrawal`) e outbox
-`withdrawal.requested` com `destination`. Confirmação/estorno de saque falho ainda não existe.
+`withdrawal.requested` com `destination` (sempre na carteira principal). Confirmação/estorno de saque falho ainda não existe.
 O payload do outbox implementa `App\Contracts\Finance\WebhookPayload` (`aggregateId()`, `toArray()`).
 
 Ops (`OpsController`, `GET /api/v1/ops/health`, `auth:sanctum` + `throttle:60,1,ops`): `OpsHealthService` reúne
@@ -284,7 +303,8 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 - **PHP** (`sdk/php/src/`, namespace `FastLaravel\LedgerSdk\`):
   - `LedgerEdgeClient` é `final readonly` sobre `Illuminate\Http\Client\Factory`, sem seguir redirects, com timeout.
   - Métodos: `getWallet()`, `listEntries(?EntryType, ?cursor)`, `transfer(TransferInput::toUser()|toKey())`,
-    `refundTransfer()`, `requestWithdrawal(WithdrawalInput)` e `getOpsHealth()`. As escritas devolvem
+    `refundTransfer()`, `requestWithdrawal(WithdrawalInput)`, `createWallet(currency)`,
+    `exchangeCurrency(ExchangeInput)` e `getOpsHealth()`. As escritas devolvem
     `WriteResult<T>` (`data`, `replayed`, `idempotencyKey`, `traceId`).
   - Modelos `final readonly` com `fromArray()` validado por `Models\Json`: campo fora do contrato →
     `UnexpectedResponseException`.
@@ -412,7 +432,7 @@ PHP definem `LOG_EXECUTION_CONTEXT` (`http`, `queue`, `scheduler`) para o campo 
 
 - `Dockerfile` multi-stage: `rust-builder` (`rust:1.85-slim`, `cargo build --release --offline` dos dois
   crates; por isso os crates declaram `rust-version = "1.85"` e não usam let chains) e `runtime`
-  (`dunglas/frankenphp:php8.4`, Debian 13: `supervisor`, `pdo_pgsql`, `pcntl`, `ffi`, `redis`, `zip`,
+  (`dunglas/frankenphp:php8.4`, Debian 13: `supervisor`, `pdo_pgsql`, `pcntl`, `ffi`, `redis`, `zip`, `bcmath`,
   `php.ini-production` e `ffi.enable=true`, para o motor Rust rodar também no worker HTTP). Os binários
   do estágio 1 vão para os caminhos padrão (`rust/*/target/release/`), sem mudar configuração.
 - `docker/entrypoint.sh` gera `config:cache`/`route:cache`/`event:cache` na partida (dependem das

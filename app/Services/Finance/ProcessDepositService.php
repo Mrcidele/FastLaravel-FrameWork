@@ -9,7 +9,6 @@ use App\DTOs\Finance\DepositWebhookPayloadDTO;
 use App\DTOs\Finance\ProcessDepositDTO;
 use App\Enums\Finance\EntryType;
 use App\Enums\Finance\WebhookEvent;
-use App\Exceptions\Finance\CurrencyMismatchException;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\WalletNotFoundException;
 use App\Repositories\Contracts\OutboxWebhookRepositoryInterface;
@@ -39,17 +38,14 @@ final readonly class ProcessDepositService
 
         try {
             return DB::transaction(function () use ($dto): DepositResultDTO {
-                $wallet = $this->walletRepository->findByUserIdForUpdate($dto->userId)
-                    ?? throw new WalletNotFoundException('Carteira de destino não encontrada.');
+                // Multi-moeda: o depósito credita a carteira do usuário na moeda informada.
+                $wallet = $this->walletRepository->findByUserIdForUpdate($dto->userId, $dto->currency)
+                    ?? throw new WalletNotFoundException('Carteira de destino não encontrada para a moeda do depósito.');
 
                 // Rechecagem com a carteira travada: uma reentrega concorrente pode ter concluído antes.
                 $existing = $this->findExisting($dto);
                 if ($existing !== null) {
                     return $existing;
-                }
-
-                if ($wallet->currency !== $dto->currency) {
-                    throw new CurrencyMismatchException('A moeda do depósito difere da moeda da carteira.');
                 }
 
                 $referenceId = (string) Str::uuid7();

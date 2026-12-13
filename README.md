@@ -251,9 +251,11 @@ Fluxo de uma transferência (`POST /api/v1/transfers`):
 | `POST /users` | `throttle:10,1` | Cadastro (`name`, `email`, `password`, `password_confirmation`, `phone?`). A carteira BRL é criada pela fila. |
 | `POST /transfers` | assinatura, `auth:sanctum`, `throttle:30,1`, `Idempotency-Key` | Transferência (`to_user_id` ou `to_key`, `amount_cents`, `description`). `to_key` é e-mail ou telefone do destinatário (normalizado; a resposta mostra a chave, não o id). Chave inexistente, ambígua ou sem carteira → 422 genérico. Responde 201; uma repetição devolve 200. |
 | `POST /transfers/{referenceId}/refund` | assinatura, `auth:sanctum`, `throttle:20,1`, `Idempotency-Key` | Estorno pelo remetente (409 se o status não permitir). |
-| `POST /webhooks/deposits` | assinatura com `DEPOSIT_WEBHOOK_SECRET` | Cash-in do provedor (`external_transaction_id`, `user_id`, `amount_cents`, `currency`). Idempotente por `external_transaction_id`: repetição devolve 200, mesmo id com outros dados 409. Gera `deposit.completed`. |
+| `POST /webhooks/deposits` | assinatura com `DEPOSIT_WEBHOOK_SECRET` | Cash-in do provedor (`external_transaction_id`, `user_id`, `amount_cents`, `currency`), creditado na carteira dessa moeda (sem ela → 422). Idempotente por `external_transaction_id`: repetição devolve 200, mesmo id com outros dados 409. Gera `deposit.completed`. |
 | `POST /withdrawals` | assinatura, `auth:sanctum`, `throttle:20,1,withdrawal`, `Idempotency-Key` | Saque (`amount_cents`, `destination`). Debita na hora (bloqueio preventivo), 422 sem saldo. Gera `withdrawal.requested`. |
-| `GET /wallet` | `auth:sanctum`, `throttle:60,1,wallet` | `balance_cents` e `currency` da carteira do usuário. |
+| `POST /wallets` | `auth:sanctum`, `throttle:10,1,wallets` | Abre carteira em `BRL`, `USD` ou `EUR` (`currency`), uma por moeda: 201 nova, 200 se já existir. |
+| `POST /wallets/exchange` | assinatura, `auth:sanctum`, `throttle:20,1,exchange`, `Idempotency-Key` | Câmbio entre carteiras do usuário (`from_currency`, `to_currency`, `amount_cents`, `rate_micros` = taxa × 1.000.000). `converted_cents` = ⌊valor × taxa⌋ em bcmath, sem float. DEBIT + CREDIT com o mesmo `reference_id`; mesma moeda, carteira ausente, saldo insuficiente ou conversão < 1 centavo → 422. Gera `wallet.exchanged`. |
+| `GET /wallet` | `auth:sanctum`, `throttle:60,1,wallet` | `balance_cents` e `currency` da carteira principal do usuário (a do cadastro). |
 | `GET /wallet/entries?type=credit\|debit&cursor=` | `auth:sanctum`, `throttle:60,1,wallet` | Extrato do mais recente para o mais antigo, 25 por página (`meta.next_cursor`). |
 | `GET /ops/health` | `auth:sanctum`, `throttle:60,1,ops` | Motor do ledger (`rust_ffi_loaded`, `engine`), versão da chave HMAC ativa, outbox `pending`/`failed` e conexões de escrita/leitura do banco. 503 se degradado (banco inacessível ou chave ativa ausente). |
 | `GET /docs/openapi.yaml` | público fora de produção; `auth:sanctum` em produção | Contrato OpenAPI 3.1 (`docs/openapi.yaml`). |
@@ -291,7 +293,7 @@ como assinado. Uso **só no servidor**: o segredo de assinatura não pode ir par
 | | PHP (`sdk/php/`) | TypeScript (`sdk/typescript/`) |
 |---|---|---|
 | Runtime | PHP ^8.4 (roda em 8.3), `Illuminate\Http\Client\Factory` | Node ≥ 22.18, zero dependências (`fetch` + Web Crypto) |
-| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `getOpsHealth` | os mesmos |
+| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `createWallet`, `exchangeCurrency`, `getOpsHealth` | os mesmos |
 | Escrita | `WriteResult<T>`: `data`, `replayed` (HTTP 200), `idempotencyKey`, `traceId` | idem |
 | Erros | `AuthenticationException` (401), `ConflictException` (409), `ValidationException` (422, `errors`), `RateLimitException` (429, `retryAfter`), `ServiceUnavailableException` (503, `retryAfter`), `TransportException` (rede), `UnexpectedResponseException` | `AuthenticationError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`, `TransportError`, `UnexpectedResponseError`, todos `LedgerEdgeError` |
 | Testes | `php artisan test --filter=Sdk` | `cd sdk/typescript && node --test 'test/*.test.ts'` |

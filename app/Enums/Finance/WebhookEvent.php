@@ -10,4 +10,5 @@ enum WebhookEvent: string
     case TRANSFER_REFUNDED = 'transfer.refunded';
     case DEPOSIT_COMPLETED = 'deposit.completed';
     case WITHDRAWAL_REQUESTED = 'withdrawal.requested';
+    case WALLET_EXCHANGED = 'wallet.exchanged';
 }
