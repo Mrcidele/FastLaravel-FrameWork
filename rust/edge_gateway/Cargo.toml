@@ -2,6 +2,7 @@
 name = "edge_gateway"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Reverse proxy de borda (std only) na frente do Laravel: rate limit, fast-path de idempotência e Request-ID."
 publish = false
 

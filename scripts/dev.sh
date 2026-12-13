@@ -33,7 +33,8 @@ if [[ ! -x "$GATEWAY_BIN" ]]; then
 fi
 
 echo "[1/3] Iniciando upstream Laravel em http://${LARAVEL_UPSTREAM}..."
-if php artisan list --raw | grep -qE '^octane:start[[:space:]]'; then
+# Sem pipe: com pipefail, o grep -q sairia cedo e o SIGPIPE no php tornaria o teste falso.
+if grep -qE '^octane:start[[:space:]]' <<< "$(php artisan list --raw)"; then
     php artisan octane:start --host="${UPSTREAM_HOST}" --port="${UPSTREAM_PORT}" --workers=2 &
 else
     php artisan serve --host="${UPSTREAM_HOST}" --port="${UPSTREAM_PORT}" &

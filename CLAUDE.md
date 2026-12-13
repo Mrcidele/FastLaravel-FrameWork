@@ -3,6 +3,21 @@
 Aplicação Laravel 13 (PHP ^8.3). Este arquivo documenta as regras obrigatórias do projeto.
 Toda alteração deve segui-las e passar na validação final antes de ser commitada.
 
+## Arquitetura
+
+```
+cliente ──► :8080 rust/edge_gateway (std only)            ← única porta publicada
+              rate limit · Idempotency-Key 422/409 · X-Request-Id · X-Edge-Latency-Us
+            ──► 127.0.0.1:8000 Laravel 13 (Octane/FrankenPHP → FrankenPHP php-server → artisan serve)
+                  FormRequest → DTO → Service → Repository (Eloquent) → Resource
+                  RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
+            ──► PostgreSQL 16 (ledger imutável por triggers)   Redis 7 (filas, cache, locks atômicos)
+            queue:work ×2 (carteiras, notificações) · schedule:work (reconciliação 02:00)
+```
+
+Desenvolvimento: `make dev` (SQLite + `artisan serve`). Produção: `docker compose up -d` (imagem do
+`Dockerfile`, processos via `docker/supervisord.conf`).
+
 ## Regras de código
 
 - **`declare(strict_types=1);`** em todo arquivo PHP novo ou modificado.
@@ -116,10 +131,26 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |
 
 `docker/supervisord.conf` (caminhos em `/var/www/html`, usuário `www-data`): `laravel-octane`
-(FrankenPHP, `127.0.0.1:8000`, 4 workers), `rust-edge-gateway` (`0.0.0.0:8080` → `127.0.0.1:8000`, via
-`EDGE_LISTEN`/`EDGE_UPSTREAM`), `laravel-worker` (2 processos) e `laravel-scheduler` (`schedule:work`).
-Exige `laravel/octane` e o binário do FrankenPHP, que não estão no `composer.json`. No FrankenPHP o FFI não
-roda com `ffi.enable=preload`; só os workers de fila e o scheduler (CLI) usam o motor Rust do ledger.
+(`docker/start-http.sh` em `127.0.0.1:8000`: Octane/FrankenPHP se `laravel/octane` estiver instalado,
+senão `frankenphp php-server`, senão `php artisan serve`), `rust-edge-gateway` (`0.0.0.0:8080` →
+`127.0.0.1:8000`, via `EDGE_LISTEN`/`EDGE_UPSTREAM`), `laravel-worker` (2 processos) e
+`laravel-scheduler` (`schedule:work`). Os scripts usam `exec` para o supervisord sinalizar o processo final.
+
+## Docker
+
+- `Dockerfile` multi-stage: `rust-builder` (`rust:1.85-slim`, `cargo build --release --offline` dos dois
+  crates; por isso os crates declaram `rust-version = "1.85"` e não usam let chains) e `runtime`
+  (`dunglas/frankenphp:php8.4`, Debian 13: `supervisor`, `pdo_pgsql`, `pcntl`, `ffi`, `redis`, `zip`,
+  `php.ini-production` e `ffi.enable=true`, para o motor Rust rodar também no worker HTTP). Os binários
+  do estágio 1 vão para os caminhos padrão (`rust/*/target/release/`), sem mudar configuração.
+- `docker/entrypoint.sh` gera `config:cache`/`route:cache`/`event:cache` na partida (dependem das
+  variáveis do container; nunca no build) e executa o `CMD` (`supervisord`).
+- `.dockerignore` exclui `.env`, `vendor`, `rust/*/target`, SQLite e caches: segredos não entram na imagem.
+- `docker-compose.yml`: `app` (publica só a porta `8080` do gateway; `EDGE_PUBLIC_PORT` muda o lado do
+  host), `postgres:16-alpine` e `redis:7-alpine` (AOF), com healthchecks, `depends_on: service_healthy`
+  e volumes `postgres-data`/`redis-data`. Obrigatórias no `.env` do host: `APP_KEY`, `DB_PASSWORD`,
+  `LEDGER_HMAC_KEYS` (o compose falha sem elas). Migrations não rodam sozinhas:
+  `docker compose exec app php artisan migrate --force`.
 
 ## Instalação offline do PHPStan (Composer com 403 do GitHub)
 

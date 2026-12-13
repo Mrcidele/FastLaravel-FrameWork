@@ -2,6 +2,7 @@
 name = "ledger_engine"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Encadeamento HMAC-SHA256 (tamper-evident) e verificação de lotes do ledger, exposto via C ABI para PHP FFI."
 publish = false
 

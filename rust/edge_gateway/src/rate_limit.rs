@@ -91,10 +91,10 @@ impl RateLimiter {
 
     fn evict(&self, map: &mut HashMap<u64, Bucket>, now: Instant) {
         map.retain(|_, bucket| !self.is_full(bucket, now));
-        if map.len() >= self.max_keys_per_shard
-            && let Some(oldest) = map.iter().min_by_key(|(_, b)| b.updated).map(|(k, _)| *k)
-        {
-            map.remove(&oldest);
+        if map.len() >= self.max_keys_per_shard {
+            if let Some(oldest) = map.iter().min_by_key(|(_, b)| b.updated).map(|(k, _)| *k) {
+                map.remove(&oldest);
+            }
         }
     }
 

@@ -1,0 +1,76 @@
+name: fastlaravel
+
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+    image: fastlaravel-framework:latest
+    restart: unless-stopped
+    ports:
+      - "${EDGE_PUBLIC_PORT:-8080}:8080" # apenas o Rust Edge Gateway fica exposto
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${APP_KEY:?defina APP_KEY no .env}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      LOG_CHANNEL: stderr
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_DATABASE: ${DB_DATABASE:-fastlaravel}
+      DB_USERNAME: ${DB_USERNAME:-fastlaravel}
+      DB_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no .env}
+      REDIS_CLIENT: phpredis
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      QUEUE_CONNECTION: redis
+      CACHE_STORE: redis
+      SESSION_DRIVER: redis
+      LEDGER_HMAC_KEYS: ${LEDGER_HMAC_KEYS:?defina LEDGER_HMAC_KEYS no .env}
+      LEDGER_HMAC_CURRENT_VERSION: ${LEDGER_HMAC_CURRENT_VERSION:-1}
+      LEDGER_ENGINE_NATIVE: "true"
+      EDGE_RATE_BURST: ${EDGE_RATE_BURST:-100}
+      EDGE_RATE_PER_SEC: ${EDGE_RATE_PER_SEC:-50}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/up"]
+      interval: 15s
+      timeout: 3s
+      start_period: 30s
+      retries: 3
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-fastlaravel}
+      POSTGRES_USER: ${DB_USERNAME:-fastlaravel}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"] # AOF: jobs da fila sobrevivem a restart
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  redis-data:
