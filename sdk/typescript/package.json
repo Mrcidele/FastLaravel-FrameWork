@@ -1,0 +1,22 @@
+{
+    "name": "@fastlaravel/ledger-sdk",
+    "version": "1.0.0",
+    "description": "Cliente TypeScript zero-dependency da API FastLaravel-FrameWork (assinatura HMAC, Idempotency-Key e traceparent automáticos).",
+    "license": "UNLICENSED",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": ">=22.18"
+    },
+    "exports": {
+        ".": "./src/client.ts"
+    },
+    "scripts": {
+        "test": "node --test 'test/*.test.ts'",
+        "typecheck": "tsc --noEmit"
+    },
+    "devDependencies": {
+        "@types/node": "^22.10.0",
+        "typescript": "^5.9.0"
+    }
+}

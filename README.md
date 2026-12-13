@@ -110,6 +110,26 @@ uma rota da API não estiver documentada, e o CI valida o arquivo com `openapi-s
 python3 -m pip install openapi-spec-validator && python3 -m openapi_spec_validator docs/openapi.yaml
 ```
 
+## SDKs
+
+Clientes tipados que assinam, geram `Idempotency-Key` e propagam `traceparent` sozinhos (uso no servidor):
+
+```php
+$client = new FastLaravel\LedgerSdk\LedgerEdgeClient(new Illuminate\Http\Client\Factory, 'http://127.0.0.1:8080', $token, $apiSigningSecret);
+$result = $client->transfer(FastLaravel\LedgerSdk\Models\TransferInput::toKey('bia@example.com', 1500, 'Aluguel'));
+```
+
+```ts
+import { LedgerEdgeClient } from './sdk/typescript/src/client.ts';
+const client = new LedgerEdgeClient({ baseUrl: 'http://127.0.0.1:8080', token, signingSecret });
+const { data, replayed } = await client.transfer({ to_key: 'bia@example.com', amount_cents: 1500, description: 'Aluguel' });
+```
+
+`sdk/php/` (PHP ^8.4, `Illuminate\Http\Client`) e `sdk/typescript/` (zero dependências: `fetch` + Web Crypto, Node ≥ 22.18)
+expõem `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal` e `getOpsHealth`, com erros tipados
+para 401, 409, 422, 429 e 503. Os vetores de `sdk/test-vectors/signature.json` garantem que as duas assinaturas batem
+byte a byte com o `VerifyPayloadSignatureMiddleware`.
+
 ## Variáveis de ambiente
 
 As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) estão no `.env.example`. As específicas do projeto:
@@ -220,6 +240,7 @@ A imagem é multi-stage: `rust:1.85-slim` compila os crates e `dunglas/frankenph
 ```
 app/            Laravel por camada e domínio (Finance, User, Ops): Http, DTOs, Services, Repositories, Jobs…
 docs/           openapi.yaml (contrato OpenAPI 3.1)
+sdk/            clientes PHP e TypeScript + vetores de assinatura
 .github/        workflow de CI
 rust/edge_gateway/   reverse proxy de borda (std only)
 rust/ledger_engine/  cdylib do HMAC encadeado (FFI, ABI 2)

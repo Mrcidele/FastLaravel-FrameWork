@@ -1,0 +1,54 @@
+{
+  "algorithm": "hex(HMAC-SHA256(\"{timestamp}.{METHOD}.{path}.{rawBody}\", secret))",
+  "secret": "sdk-vector-secret-7f3c9a",
+  "vectors": [
+    {
+      "name": "transferência por id",
+      "timestamp": 1765584000,
+      "method": "POST",
+      "path": "/api/v1/transfers",
+      "body": "{\"to_user_id\":2,\"amount_cents\":1500,\"description\":\"Aluguel\"}",
+      "signature": "b2ec34702c290c053ec9b36646e8182d18c680c2d82d3a69c4b11528e59729e3"
+    },
+    {
+      "name": "transferência por chave com UTF-8",
+      "timestamp": 1765584001,
+      "method": "POST",
+      "path": "/api/v1/transfers",
+      "body": "{\"to_key\":\"bia@example.com\",\"amount_cents\":1,\"description\":\"Divisão do café ☕\"}",
+      "signature": "d590082a233e0d7b3bd8dd0f6d186b258233ff03da9a0e69828e8e0eec2359ab"
+    },
+    {
+      "name": "estorno sem campos",
+      "timestamp": 1765584002,
+      "method": "POST",
+      "path": "/api/v1/transfers/0193b6f2-7c1a-7d3e-9f00-1a2b3c4d5e6f/refund",
+      "body": "{}",
+      "signature": "da8f445ae32b46aae8614f0fa536a4ec8eebfe235e5ed1ce240a4feaa70b00fa"
+    },
+    {
+      "name": "saque com barra e +",
+      "timestamp": 1765584003,
+      "method": "POST",
+      "path": "/api/v1/withdrawals",
+      "body": "{\"amount_cents\":2500,\"destination\":\"pix:+55 11/98888-7777\"}",
+      "signature": "542f81c494d92c2f1e2ffc23f52961452b18b0fc86f7532829d70ec0eb469ed7"
+    },
+    {
+      "name": "método em minúsculas é normalizado",
+      "timestamp": 1765584004,
+      "method": "post",
+      "path": "/api/v1/transfers",
+      "body": "{\"to_user_id\":3,\"amount_cents\":10,\"description\":\"x\"}",
+      "signature": "a23cdce68b222806c31550ec3f1063145efee3ad27fc430aa21899e4d4b05d0f"
+    },
+    {
+      "name": "corpo vazio",
+      "timestamp": 1765584005,
+      "method": "POST",
+      "path": "/api/v1/withdrawals",
+      "body": "",
+      "signature": "bbc78e1a74dcb2952e296ab258ed972630e75257f7ca2afb0f24ef768c5caa4f"
+    }
+  ]
+}

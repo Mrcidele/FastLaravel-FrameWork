@@ -56,6 +56,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Borda (Rust) | `rust/edge_gateway/` | Reverse proxy std only: rate limit, fast-path de idempotência, circuit breaker, tracing W3C, Request-ID |
 | Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
 | Ops | `app/Services/Ops/`, `app/DTOs/Ops/`, `app/Http/Resources/Ops/` | Saúde operacional (`OpsHealthService`); contrato em `docs/openapi.yaml` |
+| SDK | `sdk/php/src/` (`FastLaravel\LedgerSdk\`), `sdk/typescript/src/client.ts` | Clientes tipados da API; vetores de assinatura em `sdk/test-vectors/` |
 | Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
@@ -236,13 +237,63 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
   `Idempotency-Key`; o corpo é enviado exatamente como assinado e a query string fica fora da assinatura.
   Expira em 60s; recusado em produção ou sem `API_SIGNING_SECRET`.
 
+## SDKs (`sdk/`)
+
+- **Regra comum:** os dois clientes seguem `docs/openapi.yaml`. Toda escrita gera Idempotency-Key (UUIDv4, ou a
+  informada para reenvio), X-Timestamp, X-Signature e traceparent W3C (o informado é propagado; ausente ou inválido
+  inicia um trace novo). O corpo JSON é serializado uma única vez e enviado exatamente como assinado. Campos e ordem
+  são fixos (destino, `amount_cents`, `description`), sem escapar `/` nem Unicode; o estorno envia `{}`.
+- **Leituras:** GET sai sem assinatura e sem Idempotency-Key.
+- **Respostas:** HTTP 200 numa escrita significa `replayed = true`. `getOpsHealth()` devolve o corpo também em 503
+  (degradado). Cada SDK tem erros tipados próprios, listados abaixo.
+- **Uso:** só no servidor, porque o segredo de assinatura não pode ir para o cliente final.
+- **Mudança na API:** rota ou campo novo exige atualizar `docs/openapi.yaml` e os dois SDKs.
+- **PHP** (`sdk/php/src/`, namespace `FastLaravel\LedgerSdk\`):
+  - `LedgerEdgeClient` é `final readonly` sobre `Illuminate\Http\Client\Factory`, sem seguir redirects, com timeout.
+  - Métodos: `getWallet()`, `listEntries(?EntryType, ?cursor)`, `transfer(TransferInput::toUser()|toKey())`,
+    `refundTransfer()`, `requestWithdrawal(WithdrawalInput)` e `getOpsHealth()`. As escritas devolvem
+    `WriteResult<T>` (`data`, `replayed`, `idempotencyKey`, `traceId`).
+  - Modelos `final readonly` com `fromArray()` validado por `Models\Json`: campo fora do contrato →
+    `UnexpectedResponseException`.
+  - Erros:
+
+    | Status | Exceção |
+    |---|---|
+    | 401 | `AuthenticationException` |
+    | 409 | `ConflictException` |
+    | 422 | `ValidationException` (`errors` por campo) |
+    | 429 | `RateLimitException` (`retryAfter`) |
+    | 503 | `ServiceUnavailableException` (`retryAfter`) |
+    | rede | `TransportException` (status 0) |
+    | demais | `LedgerEdgeException` (base, com `traceId`/`requestId`) |
+
+  - `sdk/php/composer.json` declara PHP ^8.4. O código roda em 8.3 e é analisado pelo PHPStan nível 8 (path `sdk/php/src/`).
+  - O autoload está em `autoload-dev` do `composer.json` da raiz.
+- **TypeScript** (`sdk/typescript/`):
+  - Zero dependências em runtime: `fetch` + Web Crypto. Mesmos métodos e tipos com os nomes de campo do JSON.
+  - Erros: `AuthenticationError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`,
+    `TransportError` e `UnexpectedResponseError`, todos derivados de `LedgerEdgeError`.
+  - Node ≥ 22.18 executa o `.ts` direto (type stripping): por isso só sintaxe apagável (`erasableSyntaxOnly`:
+    sem `enum`, namespaces ou parameter properties) e imports com extensão `.ts`.
+  - Testes: `node --test 'test/*.test.ts'`, sem instalar nada.
+  - `typescript` e `@types/node` são devDependencies opcionais, só para `tsc --noEmit` (`npm ci` em `sdk/typescript`).
+- **Assinatura byte a byte:**
+  - `sdk/test-vectors/signature.json` foi calculado fora dos dois SDKs (Python `hmac`).
+  - `tests/Feature/Sdk/SignatureVectorsTest.php` confere `PayloadSigner`, `VerifyPayloadSignatureMiddleware::sign()`
+    e o middleware real: aceita o vetor e recusa com um byte a mais.
+  - O mesmo teste verifica que o cliente PHP envia exatamente o corpo e a assinatura do vetor.
+  - `sdk/typescript/test/signature.test.ts` faz o mesmo no TS, com `node:crypto` como implementação independente.
+- **Teste ponta a ponta:** `tests/Feature/Sdk/LedgerEdgeClientTest.php` liga o fake do Http Client ao kernel do
+  Laravel, passando por rotas, middleware, Sanctum e banco.
+
 ## Validação obrigatória
 
 ```sh
-./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/, phpVersion 8.4 (independe do PHP local)
+./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/ e sdk/php/src/, phpVersion 8.4 (independe do PHP local)
 ./vendor/bin/pint              # formatação (preset Laravel)
 python3 -m openapi_spec_validator docs/openapi.yaml   # contrato OpenAPI 3.1 (pip install openapi-spec-validator)
 php artisan test               # suíte completa (SQLite; testes de PostgreSQL são pulados)
+(cd sdk/typescript && node --test 'test/*.test.ts')   # SDK TS (Node >= 22.18); tsc --noEmit após npm ci
 DB_CONNECTION=pgsql DB_HOST=... php artisan test   # mesma suíte no PostgreSQL 16, inclusive particionamento
 (cd rust/ledger_engine && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
 (cd rust/edge_gateway && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
@@ -253,8 +304,8 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | Comando | O que faz |
 |---|---|
 | `make build-rust` | `cargo build --release` do `ledger_engine` (`.so` do FFI) e do `edge_gateway` |
-| `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test` e PHPStan nível 8 |
-| `make test-all` | Compila os crates (evita `.so` com ABI antiga) e roda `cargo test` nos dois + `php artisan test` |
+| `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test`, PHPStan nível 8 (`app/` + `sdk/php/src/`) e `tsc --noEmit` do SDK TS quando instalado |
+| `make test-all` | Compila os crates (evita `.so` com ABI antiga) e roda `cargo test` nos dois, `php artisan test` e `node --test` do SDK TS |
 | `make dev` | `scripts/dev.sh`: Laravel em `LARAVEL_UPSTREAM` (padrão `127.0.0.1:8000`; Octane se instalado, senão `artisan serve`), `queue:work` e o gateway em `EDGE_LISTEN` (padrão `127.0.0.1:8080`). Ctrl+C ou a queda de qualquer processo encerra todos |
 | `make reconcile` | `php artisan finance:reconcile-wallets --sync` (saldos + cadeia HMAC; exit 1 se divergir) |
 | `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |

@@ -10,16 +10,19 @@ build-rust: ## Compila os crates Rust (ledger_engine FFI e edge_gateway) em modo
 	cargo build --release --manifest-path rust/ledger_engine/Cargo.toml
 	cargo build --release --manifest-path rust/edge_gateway/Cargo.toml
 
-lint-all: ## Roda Clippy (Rust), Pint e PHPStan nível 8 (Laravel)
+lint-all: ## Roda Clippy (Rust), Pint, PHPStan nível 8 (Laravel + SDK PHP) e tsc do SDK TS (se instalado)
 	cargo clippy --all-targets --manifest-path rust/ledger_engine/Cargo.toml -- -D warnings
 	cargo clippy --all-targets --manifest-path rust/edge_gateway/Cargo.toml -- -D warnings
 	./vendor/bin/pint --test
 	./vendor/bin/phpstan analyse --memory-limit=512M
+	@if [ -x sdk/typescript/node_modules/.bin/tsc ]; then echo "tsc --noEmit (sdk/typescript)"; cd sdk/typescript && ./node_modules/.bin/tsc --noEmit; \
+	else echo "sdk/typescript: tsc não instalado (opcional: npm ci em sdk/typescript); checagem de tipos pulada"; fi
 
-test-all: build-rust ## Executa a suíte completa (Rust unit/integration + PHPUnit)
+test-all: build-rust ## Executa a suíte completa (Rust unit/integration + PHPUnit + SDK TypeScript via node --test)
 	cargo test --manifest-path rust/ledger_engine/Cargo.toml
 	cargo test --manifest-path rust/edge_gateway/Cargo.toml
 	php artisan test
+	cd sdk/typescript && node --test 'test/*.test.ts'
 
 dev: build-rust ## Sobe Laravel + Edge Gateway Rust + Queue Worker localmente com graceful shutdown
 	@chmod +x scripts/dev.sh

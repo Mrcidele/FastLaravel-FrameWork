@@ -8,5 +8,6 @@ parameters:
     phpVersion: 80400
     paths:
         - app/
+        - sdk/php/src/
     stubFiles:
         - stubs/ffi_ledger_engine.stub
