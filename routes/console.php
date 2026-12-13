@@ -13,4 +13,7 @@ Artisan::command('inspire', function () {
 
 Schedule::job(new ReconcileWalletsJob)->dailyAt('02:00')->withoutOverlapping()->onOneServer();
 
+// Cria com 2 meses de folga: uma execução mensal perdida não deixa o mês seguinte sem partição.
+Schedule::command('finance:ensure-ledger-partitions')->monthlyOn(1, '03:00')->withoutOverlapping()->onOneServer();
+
 Schedule::command('finance:process-outbox')->everyMinute()->withoutOverlapping()->onOneServer();

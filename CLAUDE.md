@@ -2,6 +2,7 @@
 
 Aplicação Laravel 13 (PHP ^8.3). Este arquivo documenta as regras obrigatórias do projeto.
 Toda alteração deve segui-las e passar na validação final antes de ser commitada.
+Visão geral, endpoints e variáveis de ambiente: `README.md`.
 
 ## Arquitetura
 
@@ -12,8 +13,8 @@ cliente ──► :8080 rust/edge_gateway (std only)            ← única porta
             ──► 127.0.0.1:8000 Laravel 13 (Octane/FrankenPHP → FrankenPHP php-server → artisan serve)
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
                   RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
-            ──► PostgreSQL 16 (ledger imutável por triggers; leituras em DB_READ_HOST)   Redis 7 (filas, cache, locks atômicos)
-            queue:work ×2 (carteiras, notificações, webhooks) · schedule:work (reconciliação 02:00, outbox 1 min)
+            ──► PostgreSQL 16 (ledger imutável e particionado por mês; leituras em DB_READ_HOST)   Redis 7 (filas, cache, locks atômicos)
+            queue:work ×2 (carteiras, notificações, webhooks) · schedule:work (reconciliação 02:00, outbox 1 min, partições mensal)
 ```
 
 Desenvolvimento: `make dev` (SQLite + `artisan serve`). Produção: `docker compose up -d` (imagem do
@@ -57,8 +58,8 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
-`LogicException`) e banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; em
-outros drivers só a camada Eloquent protege). O saldo só muda via
+`LogicException`) e banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; SQLite tem
+as de UPDATE/DELETE; em outros drivers só a camada Eloquent protege). O saldo só muda via
 `WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
 (`lockForUpdate`) sempre em ordem crescente de `user_id` e mesma moeda. A carteira BRL é criada
 pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered`.
@@ -102,6 +103,20 @@ cursor forjado → 422 no `ListLedgerEntriesRequest`; usuário sem carteira → 
 Read/write splitting (`pgsql`): leituras em `DB_READ_HOST` (fallback `DB_HOST`), escritas em `DB_HOST`,
 `sticky => true`. Transações e `lockForUpdate()` sempre usam o primário; leituras fora de transação (ex.:
 caminho rápido de idempotência, extrato) podem ver a réplica atrasada.
+
+Particionamento (só PostgreSQL; migration `partition_ledger_entries_by_month`, no-op nos demais drivers):
+`ledger_entries` é `PARTITION BY RANGE (created_at)` com partições mensais `ledger_entries_yAAAAmMM` e
+`ledger_entries_default`. PK `(id, created_at)` (id da mesma sequence; `created_at` NOT NULL). Como UNIQUE
+global em `idempotency_key` é impossível numa tabela particionada, a trigger `BEFORE INSERT`
+`ledger_entries_claim_idempotency_key` grava a chave em `ledger_entry_idempotency_keys` (PK, imutável) na mesma
+transação: duplicata → SQLSTATE 23505 → `UniqueConstraintViolationException`, como antes. Triggers de
+UPDATE/DELETE ficam no pai (valem para todas as partições); TRUNCATE exige trigger em cada partição, criada
+junto com ela. `finance:ensure-ledger-partitions [--months=2]` (mensal, dia 1 às 03:00; `LedgerPartitionService`
+→ `LedgerPartitionRepositoryInterface`) cria o mês atual e os 2 seguintes, idempotente, com `lock_timeout` de
+5s. Se a default já tiver linhas do mês, a partição não é criada (exigiria mover lançamentos imutáveis):
+status `blocked`, log `critical` e exit 1. Toda partição nova precisa do trigger anti-TRUNCATE; `DETACH`/`DROP`
+de partição não é bloqueado por trigger (restrinja por permissão no banco). A conversão trava a tabela
+(`ACCESS EXCLUSIVE`) e copia os dados: em produção, rode numa janela de manutenção.
 
 Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.balance_cents` com a soma
 do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.
@@ -155,7 +170,8 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 ```sh
 ./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/
 ./vendor/bin/pint              # formatação (preset Laravel)
-php artisan test               # suíte completa
+php artisan test               # suíte completa (SQLite; testes de PostgreSQL são pulados)
+DB_CONNECTION=pgsql DB_HOST=... php artisan test   # mesma suíte no PostgreSQL 16, inclusive particionamento
 (cd rust/ledger_engine && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
 (cd rust/edge_gateway && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
 ```
