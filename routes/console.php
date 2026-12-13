@@ -12,3 +12,5 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::job(new ReconcileWalletsJob)->dailyAt('02:00')->withoutOverlapping()->onOneServer();
+
+Schedule::command('finance:process-outbox')->everyMinute()->withoutOverlapping()->onOneServer();

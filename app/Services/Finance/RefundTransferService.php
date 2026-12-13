@@ -6,15 +6,19 @@ namespace App\Services\Finance;
 
 use App\DTOs\Finance\RefundResultDTO;
 use App\DTOs\Finance\RefundTransferDTO;
+use App\DTOs\Finance\TransferWebhookPayloadDTO;
 use App\Enums\Finance\EntryType;
 use App\Enums\Finance\PaymentStatus;
+use App\Enums\Finance\WebhookEvent;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\InsufficientFundsException;
 use App\Exceptions\Finance\InvalidTransferStateException;
 use App\Exceptions\Finance\WalletNotFoundException;
 use App\Models\Transfer;
+use App\Repositories\Contracts\OutboxWebhookRepositoryInterface;
 use App\Repositories\Contracts\TransferRepositoryInterface;
 use App\Repositories\Contracts\WalletRepositoryInterface;
+use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -26,6 +30,7 @@ final readonly class RefundTransferService
     public function __construct(
         private TransferRepositoryInterface $transferRepository,
         private WalletRepositoryInterface $walletRepository,
+        private OutboxWebhookRepositoryInterface $outboxRepository,
     ) {}
 
     public function execute(RefundTransferDTO $dto): RefundResultDTO
@@ -81,6 +86,18 @@ final readonly class RefundTransferService
         );
 
         $transfer = $this->transferRepository->markAsRefunded($transfer, $refundReferenceId);
+
+        $now = CarbonImmutable::now();
+        $this->outboxRepository->enqueue(WebhookEvent::TRANSFER_REFUNDED, new TransferWebhookPayloadDTO(
+            referenceId: $transfer->reference_id,
+            fromUserId: $sender->user_id,
+            toUserId: $recipient->user_id,
+            amountCents: $transfer->amount_cents,
+            currency: $transfer->currency,
+            status: PaymentStatus::REFUNDED,
+            occurredAt: ($transfer->refunded_at ?? $now)->toIso8601String(),
+            refundReferenceId: $refundReferenceId,
+        ), $now);
 
         return new RefundResultDTO($transfer, $refundReferenceId, $debit, $credit, replayed: false);
     }

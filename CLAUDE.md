@@ -13,7 +13,7 @@ cliente ──► :8080 rust/edge_gateway (std only)            ← única porta
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
                   RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
             ──► PostgreSQL 16 (ledger imutável por triggers)   Redis 7 (filas, cache, locks atômicos)
-            queue:work ×2 (carteiras, notificações) · schedule:work (reconciliação 02:00)
+            queue:work ×2 (carteiras, notificações, webhooks) · schedule:work (reconciliação 02:00, outbox 1 min)
 ```
 
 Desenvolvimento: `make dev` (SQLite + `artisan serve`). Produção: `docker compose up -d` (imagem do
@@ -70,6 +70,17 @@ transferência e depois as carteiras (ordem crescente de `user_id`), exige saldo
 grava novo par DEBIT/CREDIT com `reference_id` próprio (`refund_reference_id`).
 Ordem global de locks: `transfers` (quando houver) → `wallets` por `user_id` crescente.
 Tipos de atributos com cast (enums, datas) são declarados com `@property` no Model para o Larastan.
+
+Webhooks (Transactional Outbox): `TransferFundsService` e `RefundTransferService` gravam em `outbox_webhooks`
+(`transfer.completed` / `transfer.refunded`, `aggregate_id` = `reference_id` da transferência) na mesma
+transação dos lançamentos, via `OutboxWebhookRepositoryInterface::enqueue()`. `finance:process-outbox` (a cada
+minuto) trava as mensagens `pending` com `next_retry_at` vencido, reserva-as por 5 min e enfileira um
+`DispatchOutboxWebhookJob` (`ShouldBeUnique` por id) para cada; o job só delega a `OutboxWebhookService::deliver()`.
+Corpo `{"id","type","created_at","data"}` (idêntico entre tentativas; o receptor deduplica por `id`),
+`X-Webhook-Timestamp` (Unix) e `X-Webhook-Signature` = hex de `hash_hmac('sha256', "{timestamp}.{corpo}", secret)`.
+Redirects não são seguidos; resposta não-2xx ou falha de conexão/timeout incrementa `attempts` com backoff de
+1, 2, 4 e 8 min; na 5ª falha vira `failed` (dead letter, log `error`). Config em `config/finance.php`
+(`WEBHOOK_TARGET_URL`, `WEBHOOK_SIGNING_SECRET`, `WEBHOOK_TIMEOUT`); sem URL ou segredo nada é enviado.
 
 Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.balance_cents` com a soma
 do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.

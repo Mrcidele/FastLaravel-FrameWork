@@ -6,14 +6,18 @@ namespace App\Services\Finance;
 
 use App\DTOs\Finance\TransferDTO;
 use App\DTOs\Finance\TransferResultDTO;
+use App\DTOs\Finance\TransferWebhookPayloadDTO;
 use App\Enums\Finance\EntryType;
 use App\Enums\Finance\PaymentStatus;
+use App\Enums\Finance\WebhookEvent;
 use App\Exceptions\Finance\CurrencyMismatchException;
 use App\Exceptions\Finance\IdempotencyKeyConflictException;
 use App\Exceptions\Finance\InsufficientFundsException;
 use App\Exceptions\Finance\WalletNotFoundException;
+use App\Repositories\Contracts\OutboxWebhookRepositoryInterface;
 use App\Repositories\Contracts\TransferRepositoryInterface;
 use App\Repositories\Contracts\WalletRepositoryInterface;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -24,6 +28,7 @@ final readonly class TransferFundsService
     public function __construct(
         private WalletRepositoryInterface $walletRepository,
         private TransferRepositoryInterface $transferRepository,
+        private OutboxWebhookRepositoryInterface $outboxRepository,
     ) {}
 
     public function execute(TransferDTO $dto): TransferResultDTO
@@ -76,6 +81,18 @@ final readonly class TransferFundsService
                 $this->transferRepository->create(
                     $referenceId, $from->id, $to->id, $dto->amountCents, $from->currency, PaymentStatus::COMPLETED,
                 );
+
+                // Transactional outbox: o evento só existe se a transferência for confirmada.
+                $now = CarbonImmutable::now();
+                $this->outboxRepository->enqueue(WebhookEvent::TRANSFER_COMPLETED, new TransferWebhookPayloadDTO(
+                    referenceId: $referenceId,
+                    fromUserId: $from->user_id,
+                    toUserId: $to->user_id,
+                    amountCents: $dto->amountCents,
+                    currency: $from->currency,
+                    status: PaymentStatus::COMPLETED,
+                    occurredAt: $now->toIso8601String(),
+                ), $now);
 
                 return new TransferResultDTO($referenceId, $from->user_id, $to->user_id, $debit, $credit, replayed: false);
             }, attempts: 3);
