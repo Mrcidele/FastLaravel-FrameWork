@@ -22,10 +22,11 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
 8. [SDKs TypeScript e PHP](#sdks-typescript-e-php)
 9. [Carga e caos](#carga-e-caos)
 10. [Release check](#release-check)
-11. [Comandos](#comandos)
-12. [Variáveis de ambiente](#variáveis-de-ambiente)
-13. [CI/CD](#cicd)
-14. [Estrutura](#estrutura)
+11. [Production Readiness Gate](#production-readiness-gate)
+12. [Comandos](#comandos)
+13. [Variáveis de ambiente](#variáveis-de-ambiente)
+14. [CI/CD](#cicd)
+15. [Estrutura](#estrutura)
 
 ## Quickstart local (`make dev`)
 
@@ -392,6 +393,26 @@ com exit 1 se alguma etapa falhar:
 
 Uma etapa cuja ferramenta falta aparece como `PULADA`, com o motivo, e não reprova. Nada é baixado.
 
+## Production Readiness Gate
+
+```bash
+make production-audit
+```
+
+```bash
+AUDIT_DB_HOST=127.0.0.1 AUDIT_DB_DATABASE=fl_audit AUDIT_DB_USERNAME=fl AUDIT_DB_PASSWORD=fl make production-audit
+```
+
+O script sobe uma stack própria nas portas 8080/8000 (pare o `make dev` antes). Sem `AUDIT_DB_HOST`, usa um SQLite
+temporário. Com ele, usa o PostgreSQL indicado, e **esse banco é apagado**: use um banco descartável. Exit 1 em qualquer
+falha, com um relatório numérico no fim:
+
+| Fase | O que prova |
+|---|---|
+| Red Team (`tests/Feature/Security/RedTeamSecurityAuditTest.php`) + suíte completa | Replay após 61s, bit-flipping e IDOR/enumeração bloqueados; `UPDATE`/`DELETE`/`TRUNCATE` direto barrados pelas triggers; saldo ou hash adulterado detectado pela reconciliação. |
+| Hot-wallet | 100 transferências assinadas e simultâneas para uma única carteira: p50/p95/p99, 100 × 201, saldo exato e `finance:reconcile-wallets --sync` com 0 centavos de divergência e 0 violações HMAC. |
+| Caos | Laravel derrubado sob tráfego: 503 com `Retry-After` da borda em milissegundos, upstream poupado (só as sondas do Half-Open), recuperação automática para 200 ao religar e nova reconciliação limpa. |
+
 ## Comandos
 
 | `make` | O que faz |
@@ -400,7 +421,8 @@ Uma etapa cuja ferramenta falta aparece como `PULADA`, com o motivo, e não repr
 | `make build-rust` | `cargo build --release` do `ledger_engine` (`.so` do FFI) e do `edge_gateway`. |
 | `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test`, PHPStan nível 8 (`app/` + `sdk/php/src/`) e `tsc --noEmit` do SDK TS, se instalado. |
 | `make test-all` | Compila os crates e roda `cargo test` nos dois, `php artisan test` e `node --test` do SDK TS. |
-| `make release-check` | Auditoria de release (`scripts/release-check.sh`, abaixo). |
+| `make release-check` | Auditoria de release (`scripts/release-check.sh`, seção acima). |
+| `make production-audit` | Gate de produção: Red Team, hot-wallet e caos (`scripts/production-audit.sh`, seção acima). |
 | `make dev` | Laravel, `queue:work` e gateway locais (SQLite). Ctrl+C encerra todos. |
 | `make reconcile` | `finance:reconcile-wallets --sync`: saldos e cadeia HMAC (exit 1 se divergir). |
 | `make prod-up` | Compila, gera caches e sobe o `docker/supervisord.conf`. |
@@ -462,5 +484,5 @@ rust/ledger_engine/  cdylib do HMAC encadeado (FFI, ABI 2)
 docker/         entrypoint, start-http.sh, supervisord.conf e observability/ (Prometheus, Grafana)
 stubs/          tipos do FFI para o PHPStan
 tests/          Feature (HTTP, filas, PostgreSQL), Unit e load/ (k6 + upstream de caos)
-scripts/        dev.sh, load-smoke.sh e release-check.sh
+scripts/        dev.sh, load-smoke.sh, release-check.sh e production-audit.sh
 ```

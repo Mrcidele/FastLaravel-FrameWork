@@ -1,4 +1,4 @@
-.PHONY: help build-rust test-all lint-all release-check dev prod-up reconcile feature signed-curl load-test
+.PHONY: help build-rust test-all lint-all release-check production-audit dev prod-up reconcile feature signed-curl load-test
 
 EDGE_LISTEN ?= 127.0.0.1:8080
 LARAVEL_UPSTREAM ?= 127.0.0.1:8000
@@ -27,6 +27,10 @@ test-all: build-rust ## Executa a suíte completa (Rust unit/integration + PHPUn
 release-check: ## Auditoria de release: lint-all, test-all, git sem .env/chaves/binários, sintaxe de compose, supervisord e OpenAPI
 	@chmod +x scripts/release-check.sh
 	./scripts/release-check.sh
+
+production-audit: build-rust ## Gate de produção: Red Team + suíte, hot-wallet (100 concorrentes, p50/p95/p99, reconciliação) e caos no breaker
+	@chmod +x scripts/production-audit.sh
+	./scripts/production-audit.sh
 
 dev: build-rust ## Sobe Laravel + Edge Gateway Rust + Queue Worker localmente com graceful shutdown
 	@chmod +x scripts/dev.sh

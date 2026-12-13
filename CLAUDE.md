@@ -326,6 +326,7 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test`, PHPStan nível 8 (`app/` + `sdk/php/src/`) e `tsc --noEmit` do SDK TS quando instalado |
 | `make test-all` | Compila os crates (evita `.so` com ABI antiga) e roda `cargo test` nos dois, `php artisan test` e `node --test` do SDK TS |
 | `make release-check` | `scripts/release-check.sh`: auditoria de release (abaixo); exit 1 se qualquer etapa falhar |
+| `make production-audit` | `scripts/production-audit.sh`: gate de produção (abaixo): Red Team + suíte, hot-wallet e caos numa stack própria |
 | `make dev` | `scripts/dev.sh`: Laravel em `LARAVEL_UPSTREAM` (padrão `127.0.0.1:8000`; Octane se instalado, senão `artisan serve`), `queue:work` e o gateway em `EDGE_LISTEN` (padrão `127.0.0.1:8080`). Ctrl+C ou a queda de qualquer processo encerra todos |
 | `make reconcile` | `php artisan finance:reconcile-wallets --sync` (saldos + cadeia HMAC; exit 1 se divergir) |
 | `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |
@@ -344,6 +345,37 @@ um relatório (`OK`/`FALHOU`/`PULADA` com detalhe e tempo; `PULADA` = ferramenta
 exceto `target/`, `environment` `CHAVE="valor"` separado por vírgula); 4c. `openapi-spec-validator` (sem ele, YAML +
 `openapi: 3.1` + `paths`). Arquivo novo que precise ser versionado e caia numa dessas regras (ex.: fixture de chave em
 teste) exige ajustar o script, não contorná-lo. Antes de um release, rode também a suíte no PostgreSQL.
+
+Production Readiness Gate (`scripts/production-audit.sh`, `make production-audit`; exit 1 em qualquer falha, relatório
+numérico no fim). Banco: PostgreSQL se `AUDIT_DB_HOST` estiver definido (`AUDIT_DB_PORT`, `AUDIT_DB_DATABASE` (padrão `fl_audit`),
+`AUDIT_DB_USERNAME`, `AUDIT_DB_PASSWORD`; prefixo próprio para nunca apagar o banco dos `DB_*` do shell, porque esse banco
+é APAGADO por `RefreshDatabase` e `migrate:fresh`), senão SQLite temporário. Recusa `APP_ENV=production` e portas ocupadas.
+1. `php artisan test --filter=RedTeamSecurityAuditTest` e a suíte completa (no PostgreSQL com `--fail-on-skipped`; no SQLite os
+testes usam o `:memory:` do `phpunit.xml`). 2. Stack própria configurada só por variáveis de ambiente (prevalecem sobre o
+`.env`; `APP_CONFIG_CACHE`/`APP_ROUTES_CACHE`/`APP_EVENTS_CACHE` em caminhos vazios para ignorar caches; `APP_ENV=local`,
+segredos, chave HMAC e `APP_KEY` aleatórios por execução e nunca impressos; `QUEUE_CONNECTION=database`, `CACHE_STORE=file`,
+`BCRYPT_ROUNDS=4`, logs `json_structured` em arquivo): Laravel via `php -S` + `server.php` do framework (o `artisan serve`
+não repassa variáveis), com `PHP_CLI_SERVER_WORKERS` (`AUDIT_PHP_WORKERS`, 8 no PostgreSQL; 1 no SQLite, que não aceita
+escritores concorrentes, com `journal_mode=WAL`), `queue:work` e o gateway (`AUDIT_GATEWAY_PORT` 8080 → `AUDIT_LARAVEL_PORT`
+8000, rate limit afrouxado, breaker com limiar 3, aberto 2s e `EDGE_CB_MIN_REQUESTS` alto para só o limiar valer), cada um
+com `setsid` para o encerramento derrubar o grupo (inclusive os workers do `php -S`). Contas via `dev:load-fixtures`
+(`AUDIT_HOT_REQUESTS`+1, `AUDIT_BALANCE`), com a fila do cadastro drenada (`queue:work --stop-when-empty`) antes da
+medição. 3. Hot-wallet: `AUDIT_HOT_REQUESTS` (100) transferências assinadas antes do disparo (configs `curl -K`) e
+disparadas juntas (`xargs -P`) de remetentes distintos para a carteira da conta 0; exige 100 × 201, `reference_id`
+distintos, saldo do destino = inicial + soma, soma de todos os saldos conservada e `finance:reconcile-wallets --sync` com 0
+centavos (soma de |diferença| da tabela) e 0 violações HMAC em `motor: rust-ffi`; p50/p95/p99/máx por nearest-rank sobre
+`time_total`. Todas disputam o `lockForUpdate` da mesma carteira: a vazão medida é a do caminho serializado. 4. Caos:
+`AUDIT_TRAFFIC_LOOPS` (4) clientes em `GET /up` pela borda; derruba o Laravel, exige o primeiro 503 em ≤ 1s com no máximo
+limiar + clientes falhas antes, `Retry-After` em todo 503, nenhum 200 durante a queda e só as sondas do Half-Open chegando ao
+upstream; religa e exige 200 automático, nenhum não-200 depois, `edge_circuit_breaker_state 0`, uma transferência 201 e
+nova reconciliação limpa. Em falha, os logs vão para `storage/logs/production-audit-<data>/` (sem tokens).
+Red Team (`tests/Feature/Security/RedTeamSecurityAuditTest.php`, tokens Sanctum reais e bytes crus): replay após 61s (e
+dentro da janela só replay idempotente 200), pacote interceptado e pré-assinado; bit-flipping no corpo, assinatura,
+timestamp e rota → 401; IDOR (estorno alheio 403, transferência inexistente 404, parâmetros e cursor forjados ignorados,
+cursor inválido 422) e enumeração por chave (mesmo 422); `UPDATE`/`DELETE`/`TRUNCATE` via `DB::statement` (no SQLite,
+`DELETE` sem `WHERE` no lugar do `TRUNCATE`) e `truncate()` do Query Builder barrados pelas triggers, Eloquent barrado pela
+`LogicException`, ledger byte a byte igual; saldo alterado sem lançamento → `WalletDiscrepancyDetected` com diferença exata,
+e hash intermediário reescrito com as triggers derrubadas → `LedgerChainViolationDetected` (`hash_mismatch` no lançamento).
 
 CI (`.github/workflows/ci.yml`, push em `main`/`claude/**` e pull requests; os demais workflows vêm do
 esqueleto do Laravel): job `rust` (matriz `ledger_engine`/`edge_gateway`, toolchain **1.85** igual ao Dockerfile,
