@@ -13,6 +13,8 @@ final readonly class LedgerChainEntryDTO
         public EntryType $type,
         public int $amountCents,
         public int $balanceAfterCents,
+        public string $referenceId,
+        public int $keyVersion,
         public ?string $entryHash,
     ) {}
 }

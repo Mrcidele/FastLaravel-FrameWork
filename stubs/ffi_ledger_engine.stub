@@ -3,8 +3,8 @@
 /**
  * Assinaturas da C ABI de rust/ledger_engine (declaradas em RustLedgerBridge::CDEF), para o PHPStan.
  *
- * @method int compute_entry_hash(int $walletId, int $amountCents, int $balanceAfterCents, int $entryType, ?string $previousHash, string $secretKey, int $secretKeyLen, \FFI\CData $outHash)
- * @method int verify_ledger_batch(int $walletId, int $count, string $amounts, string $types, string $balancesAfter, string $hashes, string $secretKey, int $secretKeyLen, int $initialBalance, ?string $initialPreviousHash, \FFI\CData $outFinalBalance, \FFI\CData $outLastHash, \FFI\CData $outFailedIndex)
+ * @method int compute_entry_hash(int $walletId, int $keyVersion, int $amountCents, int $balanceAfterCents, int $entryType, string $referenceId, int $referenceIdLen, ?string $previousHash, string $secretKey, int $secretKeyLen, \FFI\CData $outHash)
+ * @method int verify_ledger_batch(int $walletId, int $keyVersion, int $count, string $amounts, string $types, string $balancesAfter, string $referenceIds, int $referenceIdsLen, string $referenceOffsets, string $hashes, string $secretKey, int $secretKeyLen, int $initialBalance, ?string $initialPreviousHash, \FFI\CData $outFinalBalance, \FFI\CData $outLastHash, \FFI\CData $outFailedIndex)
  * @method int ledger_engine_abi_version()
  */
 final class FFI

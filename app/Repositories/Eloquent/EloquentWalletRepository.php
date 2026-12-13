@@ -66,8 +66,9 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
             ? $wallet->balance_cents + $amountCents
             : $wallet->balance_cents - $amountCents;
 
+        $keyVersion = $this->ledgerBridge->currentKeyVersion();
         $entryHash = $this->ledgerBridge->computeEntryHash(
-            $wallet->id, $type, $amountCents, $balanceAfter, $wallet->last_entry_hash,
+            $keyVersion, $wallet->id, $type, $amountCents, $balanceAfter, $referenceId, $wallet->last_entry_hash,
         );
 
         $wallet->balance_cents = $balanceAfter;
@@ -83,6 +84,7 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
             'balance_after_cents' => $balanceAfter,
             'description' => $description,
             'entry_hash' => $entryHash,
+            'key_version' => $keyVersion,
         ]);
     }
 
@@ -130,7 +132,7 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
     public function chunkLedgerChain(int $walletId, int $upToEntryId, int $chunkSize, callable $callback): void
     {
         $this->ledgerEntry->newQuery()->toBase()
-            ->select(['id', 'type', 'amount_cents', 'balance_after_cents', 'entry_hash'])
+            ->select(['id', 'type', 'amount_cents', 'balance_after_cents', 'reference_id', 'key_version', 'entry_hash'])
             ->where('wallet_id', $walletId)
             ->where('id', '<=', $upToEntryId)
             ->chunkById($chunkSize, function (Collection $rows) use ($callback): bool {
@@ -141,6 +143,8 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
                         type: EntryType::from((string) $row->type),
                         amountCents: (int) $row->amount_cents,
                         balanceAfterCents: (int) $row->balance_after_cents,
+                        referenceId: (string) $row->reference_id,
+                        keyVersion: (int) $row->key_version,
                         entryHash: $row->entry_hash === null ? null : (string) $row->entry_hash,
                     );
                 }

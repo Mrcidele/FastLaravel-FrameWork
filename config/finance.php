@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 return [
     'ledger' => [
-        // Chave do HMAC-SHA256 que encadeia os lançamentos. Aceita "base64:..." como o APP_KEY.
-        // Trocar a chave invalida a verificação dos lançamentos já assinados.
-        'hmac_key' => env('LEDGER_HMAC_KEY'),
+        // Chaves do HMAC-SHA256 que encadeia os lançamentos, por versão: '{"1":"base64:...","2":"..."}'.
+        // Cada valor aceita "base64:..." como o APP_KEY. Para rotacionar, adicione uma versão nova e
+        // aponte LEDGER_HMAC_CURRENT_VERSION para ela; as antigas continuam verificando o histórico.
+        'hmac_keys' => json_decode((string) env('LEDGER_HMAC_KEYS', '{}'), true) ?? [],
+        'hmac_current_version' => (int) env('LEDGER_HMAC_CURRENT_VERSION', 1),
 
         // Usa a biblioteca Rust via FFI quando disponível; senão, fallback em PHP com resultado idêntico.
         'native' => (bool) env('LEDGER_ENGINE_NATIVE', true),

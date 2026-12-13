@@ -36,6 +36,23 @@ final class LedgerHashChainTest extends TestCase
         return $this->app->make(RustLedgerBridge::class);
     }
 
+    /**
+     * @param  array<int, string>  $keys
+     */
+    private function useKeys(array $keys, int $currentVersion): void
+    {
+        config(['finance.ledger.hmac_keys' => $keys, 'finance.ledger.hmac_current_version' => $currentVersion]);
+        $this->app->forgetInstance(RustLedgerBridge::class);
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function keyVersions(Wallet $wallet): array
+    {
+        return LedgerEntry::query()->where('wallet_id', $wallet->id)->orderBy('id')->pluck('key_version')->map(fn ($v): int => (int) $v)->all();
+    }
+
     private function requireNativeLibrary(): void
     {
         if (! is_file(base_path(self::LIBRARY))) {
@@ -81,6 +98,9 @@ final class LedgerHashChainTest extends TestCase
     public function test_native_engine_is_loaded_when_library_is_built(): void
     {
         $this->requireNativeLibrary();
+        if (! config('finance.ledger.native')) {
+            $this->markTestSkipped('LEDGER_ENGINE_NATIVE=false: fallback PHP forçado.');
+        }
 
         $this->assertTrue($this->bridge()->isNative());
         $this->assertSame('rust-ffi', $this->bridge()->engine());
@@ -89,15 +109,16 @@ final class LedgerHashChainTest extends TestCase
     public function test_native_and_php_engines_produce_identical_hashes(): void
     {
         $this->requireNativeLibrary();
-        $native = new RustLedgerBridge('k3y', base_path(self::LIBRARY));
-        $php = new RustLedgerBridge('k3y', base_path(self::LIBRARY), preferNative: false);
+        $keys = [1 => 'k3y', 7 => 'outra'];
+        $native = new RustLedgerBridge($keys, 1, base_path(self::LIBRARY));
+        $php = new RustLedgerBridge($keys, 1, base_path(self::LIBRARY), preferNative: false);
         $this->assertTrue($native->isNative());
         $this->assertFalse($php->isNative());
 
         $previous = null;
-        foreach ([[EntryType::CREDIT, 10_000, 10_000], [EntryType::DEBIT, 2_500, 7_500], [EntryType::DEBIT, 9_000, -1_500]] as [$type, $amount, $balance]) {
-            $hash = $native->computeEntryHash(PHP_INT_MAX, $type, $amount, $balance, $previous);
-            $this->assertSame($hash, $php->computeEntryHash(PHP_INT_MAX, $type, $amount, $balance, $previous));
+        foreach ([[1, EntryType::CREDIT, 10_000, 10_000, 'ref-a'], [1, EntryType::DEBIT, 2_500, 7_500, ''], [7, EntryType::DEBIT, 9_000, -1_500, str_repeat('é', 300)]] as [$version, $type, $amount, $balance, $reference]) {
+            $hash = $native->computeEntryHash($version, PHP_INT_MAX, $type, $amount, $balance, $reference, $previous);
+            $this->assertSame($hash, $php->computeEntryHash($version, PHP_INT_MAX, $type, $amount, $balance, $reference, $previous));
             $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $hash);
             $previous = $hash;
         }
@@ -105,19 +126,24 @@ final class LedgerHashChainTest extends TestCase
 
     public function test_falls_back_to_php_when_library_is_unavailable(): void
     {
-        $missing = new RustLedgerBridge('k3y', '/nao/existe/libledger_engine.so');
+        $missing = new RustLedgerBridge([1 => 'k3y'], 1, '/nao/existe/libledger_engine.so');
 
         $this->assertFalse($missing->isNative());
         $this->assertSame('php', $missing->engine());
-        $this->assertSame(64, strlen($missing->computeEntryHash(1, EntryType::CREDIT, 1, 1, null)));
+        $this->assertSame(64, strlen($missing->computeEntryHash(1, 1, EntryType::CREDIT, 1, 1, 'ref', null)));
     }
 
     public function test_signing_requires_a_key_and_never_exposes_it(): void
     {
-        $this->assertStringNotContainsString('super-secret', print_r(new RustLedgerBridge('super-secret', null), true));
+        $this->assertStringNotContainsString('super-secret', print_r(new RustLedgerBridge([1 => 'super-secret'], 1, null), true));
 
-        $this->expectException(LogicException::class);
-        (new RustLedgerBridge('', null))->computeEntryHash(1, EntryType::CREDIT, 1, 1, null);
+        foreach ([[[], 1], [[1 => ''], 1], [[1 => 'k'], 2], [[1 => 'k'], 0], [[1 => 'k'], 40_000]] as [$keys, $version]) {
+            $this->assertThrows(
+                fn () => (new RustLedgerBridge($keys, 1, null))->computeEntryHash($version, 1, EntryType::CREDIT, 1, 1, 'ref', null),
+                LogicException::class,
+            );
+        }
+        $this->assertThrows(fn () => (new RustLedgerBridge([1 => 'k'], 2, null))->currentKeyVersion(), LogicException::class);
     }
 
     public function test_entries_are_chained_and_wallet_is_anchored_to_the_last_entry(): void
@@ -132,7 +158,10 @@ final class LedgerHashChainTest extends TestCase
 
         $previous = null;
         foreach ($entries as $entry) {
-            $expected = $this->bridge()->computeEntryHash($a->id, $entry->type, $entry->amount_cents, $entry->balance_after_cents, $previous);
+            $this->assertSame(1, $entry->key_version);
+            $expected = $this->bridge()->computeEntryHash(
+                $entry->key_version, $a->id, $entry->type, $entry->amount_cents, $entry->balance_after_cents, $entry->reference_id, $previous,
+            );
             $this->assertSame($expected, $entry->entry_hash);
             $previous = $entry->entry_hash;
         }
@@ -243,8 +272,8 @@ final class LedgerHashChainTest extends TestCase
         $entry = LedgerEntry::query()->where('wallet_id', $wallet->id)->firstOrFail();
 
         // Sem a chave real, o atacante só consegue assinar com outra chave: cadeia coerente, mas inválida.
-        $forged = (new RustLedgerBridge('chave-do-atacante', null))
-            ->computeEntryHash($wallet->id, EntryType::CREDIT, 99_000, 99_000, null);
+        $forged = (new RustLedgerBridge([1 => 'chave-do-atacante'], 1, null))
+            ->computeEntryHash(1, $wallet->id, EntryType::CREDIT, 99_000, 99_000, $entry->reference_id, null);
         $this->disableImmutabilityTriggers();
         DB::table('ledger_entries')->where('id', $entry->id)->update(['amount_cents' => 99_000, 'balance_after_cents' => 99_000, 'entry_hash' => $forged]);
         DB::table('wallets')->where('id', $wallet->id)->update(['balance_cents' => 99_000, 'last_entry_hash' => $forged]);
@@ -270,5 +299,86 @@ final class LedgerHashChainTest extends TestCase
         DB::table('wallets')->where('id', $wallet->id)->update(['balance_cents' => 10_500]);
 
         $this->assertSame([[ChainVerificationStatus::MISSING_HASH, $id]], $this->chainViolations());
+    }
+
+    public function test_detects_swapped_reference_id_and_dispatches_violation(): void
+    {
+        Event::fake([LedgerChainViolationDetected::class, WalletDiscrepancyDetected::class]);
+        $a = $this->fundedWallet(10_000);
+        $b = $this->fundedWallet(0);
+        $this->transfer($a, $b, 1_000);
+        $this->transfer($a, $b, 2_000);
+        $debit = LedgerEntry::query()->where('wallet_id', $a->id)->orderBy('id')->skip(1)->firstOrFail();
+
+        // Atacante redireciona o lançamento para outra transferência: valores e saldos continuam coerentes.
+        $this->disableImmutabilityTriggers();
+        DB::table('ledger_entries')->where('id', $debit->id)->update(['reference_id' => (string) Str::uuid7()]);
+
+        $report = $this->app->make(ReconcileWalletsService::class)->execute();
+
+        $this->assertSame(0, $report->discrepanciesCount);
+        $this->assertSame([[ChainVerificationStatus::HASH_MISMATCH, $debit->id]], array_map(
+            static fn ($v): array => [$v->status, $v->entryId], $report->chainViolations,
+        ));
+        Event::assertDispatched(LedgerChainViolationDetected::class, fn (LedgerChainViolationDetected $e): bool => $e->violation->walletId === $a->id
+            && $e->violation->status === ChainVerificationStatus::HASH_MISMATCH
+            && $e->violation->entryId === $debit->id);
+    }
+
+    public function test_key_rotation_keeps_the_whole_chain_verifiable(): void
+    {
+        Event::fake([LedgerChainViolationDetected::class, WalletDiscrepancyDetected::class]);
+        $v1 = 'testing-ledger-hmac-key-not-for-production';
+        $a = $this->fundedWallet(10_000);
+        $b = $this->fundedWallet(0);
+        $this->transfer($a, $b, 1_000);
+
+        $this->useKeys([1 => $v1, 2 => 'chave-rotacionada-v2'], 2);
+        $this->transfer($a, $b, 2_000);
+        $this->transfer($b, $a, 500);
+
+        $this->assertSame([1, 1, 2, 2], $this->keyVersions($a));
+        $this->assertSame([1, 1, 2, 2], $this->keyVersions($b));
+        $this->assertSame([], $this->chainViolations(), 'histórico v1 e lançamentos v2 verificam juntos, inclusive entre chunks');
+        Event::assertNotDispatched(LedgerChainViolationDetected::class);
+
+        $last = LedgerEntry::query()->where('wallet_id', $a->id)->orderByDesc('id')->firstOrFail();
+        $withV1 = $this->bridge()->computeEntryHash(1, $a->id, $last->type, $last->amount_cents, $last->balance_after_cents, $last->reference_id, null);
+        $this->assertNotSame($withV1, $last->entry_hash);
+
+        // Sem a chave v1 o histórico antigo não pode ser verificado (e é reportado, não ignorado).
+        $this->useKeys([2 => 'chave-rotacionada-v2'], 2);
+        $first = LedgerEntry::query()->where('wallet_id', $a->id)->orderBy('id')->firstOrFail();
+        $this->assertContains([ChainVerificationStatus::UNKNOWN_KEY_VERSION, $first->id], $this->chainViolations());
+    }
+
+    public function test_key_version_is_signed_and_cannot_be_relabeled(): void
+    {
+        Event::fake([LedgerChainViolationDetected::class, WalletDiscrepancyDetected::class]);
+        $this->useKeys([1 => 'chave-v1', 2 => 'chave-v2'], 2);
+        $wallet = $this->fundedWallet(10_000);
+        $entry = LedgerEntry::query()->where('wallet_id', $wallet->id)->firstOrFail();
+        $this->assertSame(2, $entry->key_version);
+
+        $this->disableImmutabilityTriggers();
+        DB::table('ledger_entries')->where('id', $entry->id)->update(['key_version' => 1]);
+
+        $this->assertSame([[ChainVerificationStatus::HASH_MISMATCH, $entry->id]], $this->chainViolations());
+    }
+
+    public function test_rotation_only_moves_forward(): void
+    {
+        Event::fake([LedgerChainViolationDetected::class, WalletDiscrepancyDetected::class]);
+        $this->useKeys([1 => 'chave-v1', 2 => 'chave-v2'], 2);
+        $a = $this->fundedWallet(10_000);
+        $b = $this->fundedWallet(0);
+
+        // Voltar para uma chave aposentada (ex.: vazada) é sinalizado na auditoria.
+        $this->useKeys([1 => 'chave-v1', 2 => 'chave-v2'], 1);
+        $this->transfer($a, $b, 1_000);
+        $regressed = LedgerEntry::query()->where('wallet_id', $a->id)->orderByDesc('id')->firstOrFail();
+
+        $this->assertSame([2, 1], $this->keyVersions($a));
+        $this->assertContains([ChainVerificationStatus::KEY_VERSION_REGRESSION, $regressed->id], $this->chainViolations());
     }
 }

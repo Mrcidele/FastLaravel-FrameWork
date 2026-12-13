@@ -80,14 +80,15 @@ final readonly class ReconcileWalletsService
 
         $balance = 0;
         $previousHash = null;
+        $keyVersion = null;
         $failure = null;
 
         $this->walletRepository->chunkLedgerChain(
             $snapshot->walletId,
             $snapshot->lastEntryId,
             $chunkSize,
-            function (array $entries) use ($snapshot, $violation, &$balance, &$previousHash, &$failure): bool {
-                $result = $this->ledgerBridge->verifyChain($snapshot->walletId, $entries, $balance, $previousHash);
+            function (array $entries) use ($snapshot, $violation, &$balance, &$previousHash, &$keyVersion, &$failure): bool {
+                $result = $this->ledgerBridge->verifyChain($snapshot->walletId, $entries, $balance, $previousHash, $keyVersion);
 
                 if (! $result->isValid()) {
                     $failure = $violation($result->status, $entries[$result->failedIndex ?? 0]->id ?? null);
@@ -97,6 +98,7 @@ final readonly class ReconcileWalletsService
 
                 $balance = $result->finalBalanceCents;
                 $previousHash = $result->lastHash;
+                $keyVersion = $result->lastKeyVersion;
 
                 return true;
             },

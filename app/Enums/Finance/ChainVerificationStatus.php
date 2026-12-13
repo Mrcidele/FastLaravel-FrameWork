@@ -15,4 +15,10 @@ enum ChainVerificationStatus: string
     case MISSING_HASH = 'missing_hash';
     /** O fim da cadeia não bate com wallets.last_entry_hash (ex.: lançamentos finais removidos). */
     case ANCHOR_MISMATCH = 'anchor_mismatch';
+
+    /** key_version sem chave configurada em LEDGER_HMAC_KEYS. */
+    case UNKNOWN_KEY_VERSION = 'unknown_key_version';
+
+    /** key_version menor que a do lançamento anterior: rotação só avança (bloqueia uso de chave aposentada). */
+    case KEY_VERSION_REGRESSION = 'key_version_regression';
 }

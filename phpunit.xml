@@ -19,7 +19,8 @@
     </source>
     <php>
         <env name="APP_ENV" value="testing"/>
-        <env name="LEDGER_HMAC_KEY" value="testing-ledger-hmac-key-not-for-production"/>
+        <env name="LEDGER_HMAC_KEYS" value='{"1":"testing-ledger-hmac-key-not-for-production"}'/>
+        <env name="LEDGER_HMAC_CURRENT_VERSION" value="1"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>

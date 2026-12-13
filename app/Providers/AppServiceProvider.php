@@ -34,15 +34,19 @@ class AppServiceProvider extends ServiceProvider
         // Singleton imutável: a biblioteca nativa é carregada uma vez por processo (seguro no Octane).
         $this->app->singleton(RustLedgerBridge::class, static function (Application $app): RustLedgerBridge {
             $config = $app->make(Config::class);
-            $key = $config->get('finance.ledger.hmac_key');
-            $key = is_string($key) ? $key : '';
-            if (str_starts_with($key, 'base64:')) {
-                $key = base64_decode(substr($key, 7), true) ?: '';
+            $configured = $config->get('finance.ledger.hmac_keys');
+            $keys = [];
+            foreach (is_array($configured) ? $configured : [] as $version => $key) {
+                if (is_int($version) && is_string($key)) {
+                    $keys[$version] = str_starts_with($key, 'base64:') ? (base64_decode(substr($key, 7), true) ?: '') : $key;
+                }
             }
+            $currentVersion = $config->get('finance.ledger.hmac_current_version', 1);
             $path = $config->get('finance.ledger.engine_path');
 
             return new RustLedgerBridge(
-                secretKey: $key,
+                keys: $keys,
+                currentKeyVersion: is_int($currentVersion) ? $currentVersion : 1,
                 libraryPath: is_string($path) ? $path : null,
                 preferNative: (bool) $config->get('finance.ledger.native', true),
             );

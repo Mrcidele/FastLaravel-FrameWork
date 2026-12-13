@@ -12,6 +12,7 @@ use LogicException;
 
 /**
  * @property EntryType $type
+ * @property int $key_version
  */
 #[Fillable([
     'wallet_id',
@@ -22,6 +23,7 @@ use LogicException;
     'balance_after_cents',
     'description',
     'entry_hash',
+    'key_version',
 ])]
 class LedgerEntry extends Model
 {
@@ -43,6 +45,7 @@ class LedgerEntry extends Model
             'type' => EntryType::class,
             'amount_cents' => 'int',
             'balance_after_cents' => 'int',
+            'key_version' => 'int',
         ];
     }
 

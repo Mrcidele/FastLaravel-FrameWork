@@ -138,6 +138,11 @@ pub fn sha256(data: &[u8]) -> [u8; DIGEST_LEN] {
 }
 
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; DIGEST_LEN] {
+    hmac_sha256_parts(key, &[message])
+}
+
+/// HMAC-SHA256 da concatenação de `parts`, sem montar a mensagem num buffer intermediário.
+pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> [u8; DIGEST_LEN] {
     let mut k0 = [0u8; BLOCK_LEN];
     if key.len() > BLOCK_LEN {
         k0[..DIGEST_LEN].copy_from_slice(&sha256(key));
@@ -154,7 +159,9 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; DIGEST_LEN] {
 
     let mut inner = Sha256::new();
     inner.update(&ipad);
-    inner.update(message);
+    for part in parts {
+        inner.update(part);
+    }
     let inner_hash = inner.finalize();
 
     let mut outer = Sha256::new();
@@ -219,6 +226,13 @@ mod tests {
             h.update(&data[split..]);
             assert_eq!(h.finalize(), expected, "split em {split}");
         }
+    }
+
+    #[test]
+    fn hmac_parts_equals_hmac_of_concatenation() {
+        let key = b"k";
+        assert_eq!(hmac_sha256_parts(key, &[b"ab", b"", b"cdef"]), hmac_sha256(key, b"abcdef"));
+        assert_eq!(hmac_sha256_parts(key, &[&[7u8; 100], &[9u8; 77]]), hmac_sha256(key, &[[7u8; 100].as_slice(), &[9u8; 77]].concat()));
     }
 
     #[test]

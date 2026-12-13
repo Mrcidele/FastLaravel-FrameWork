@@ -59,17 +59,20 @@ Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.b
 do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.
 Use `php artisan finance:reconcile-wallets --sync` para auditar na hora (exit code 1 se divergir).
 
-Cadeia de hash (tamper-evidence): cada `LedgerEntry` grava `entry_hash` = HMAC-SHA256(`LEDGER_HMAC_KEY`,
-`"LEDGERv1" | wallet_id i64 BE | type u8 (1=credit, 2=debit) | amount u64 BE | balance_after i64 BE |
-previous_hash[32]`), gênese = 32 bytes zero; a carteira ancora a ponta em `wallets.last_entry_hash`.
-O hash é calculado só em `appendLedgerEntry()`. A reconciliação reverifica a cadeia de cada carteira em
-chunks até o `last_entry_id` lido no mesmo SELECT do saldo; violações (`ChainVerificationStatus`:
-`hash_mismatch`, `balance_mismatch`, `missing_hash`, `anchor_mismatch`) disparam
-`LedgerChainViolationDetected` e log `critical`. Não cobre `description`/`reference_id`. Trocar a chave
-invalida as cadeias existentes. `LEDGER_HMAC_KEY` é obrigatória (aceita prefixo `base64:`).
+Cadeia de hash (tamper-evidence): cada `LedgerEntry` grava `entry_hash` = HMAC-SHA256(chave da
+`key_version`, `"LEDGERv2" | key_version u16 BE | wallet_id i64 BE | type u8 (1=credit, 2=debit) |
+amount u64 BE | balance_after i64 BE | len(reference_id) u16 BE | reference_id | previous_hash[32]`),
+gênese = 32 bytes zero; a carteira ancora a ponta em `wallets.last_entry_hash`. O hash é calculado só
+em `appendLedgerEntry()`, com `LEDGER_HMAC_CURRENT_VERSION`, gravada em `ledger_entries.key_version`.
+Chaves por versão em `LEDGER_HMAC_KEYS='{"1":"base64:...","2":"..."}'`. Rotação: adicione a versão nova,
+mantenha as antigas (verificam o histórico) e aponte `LEDGER_HMAC_CURRENT_VERSION` para a nova; a versão
+nunca pode diminuir numa cadeia. A reconciliação reverifica a cadeia de cada carteira em chunks até o
+`last_entry_id` lido no mesmo SELECT do saldo; violações (`ChainVerificationStatus`: `hash_mismatch`,
+`balance_mismatch`, `missing_hash`, `anchor_mismatch`, `unknown_key_version`, `key_version_regression`)
+disparam `LedgerChainViolationDetected` e log `critical`. Não cobre `description`/`idempotency_key`.
 
 Motor Rust (`rust/ledger_engine/`, std only, sem dependências): `cdylib` com `compute_entry_hash`,
-`verify_ledger_batch` e `ledger_engine_abi_version` (ABI 1). Build: `cargo build --release` (gera
+`verify_ledger_batch` e `ledger_engine_abi_version` (ABI 2; um lote por `key_version`). Build: `cargo build --release` (gera
 `target/release/libledger_engine.so`, ignorado no git; o CI/deploy precisa compilá-lo). O
 `App\Services\Rust\RustLedgerBridge` carrega a lib via FFI e cai no fallback PHP (`hash_hmac`,
 byte-idêntico) se a extensão, o arquivo ou a versão de ABI faltarem. Com `ffi.enable=preload` (padrão)
