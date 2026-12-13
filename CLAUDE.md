@@ -7,7 +7,8 @@ Toda alteração deve segui-las e passar na validação final antes de ser commi
 
 ```
 cliente ──► :8080 rust/edge_gateway (std only)            ← única porta publicada
-              rate limit · Idempotency-Key 422/409 · X-Request-Id · X-Edge-Latency-Us
+              rate limit · Idempotency-Key 422/409 · circuit breaker 503 · traceparent/X-Trace-Id
+              X-Request-Id · X-Edge-Latency-Us
             ──► 127.0.0.1:8000 Laravel 13 (Octane/FrankenPHP → FrankenPHP php-server → artisan serve)
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
                   RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
@@ -51,7 +52,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Exception | `app/Exceptions/<Dominio>/` | Exceções de domínio (`DomainException`) mapeadas para HTTP em `bootstrap/app.php` |
 | Job | `app/Jobs/<Dominio>/` | Jobs de fila que só delegam ao Service (ex.: `ReconcileWalletsJob`, `ShouldBeUnique`) |
 | Command | `app/Console/Commands/<Dominio>/` | Comandos Artisan finos sobre Services; agendamentos em `routes/console.php` |
-| Borda (Rust) | `rust/edge_gateway/` | Reverse proxy std only: rate limit, fast-path de idempotência, Request-ID |
+| Borda (Rust) | `rust/edge_gateway/` | Reverse proxy std only: rate limit, fast-path de idempotência, circuit breaker, tracing W3C, Request-ID |
 | Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
 | Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
 
@@ -102,6 +103,14 @@ o PHP aplica: token bucket por IP e por `Authorization` (`EDGE_RATE_BURST`/`EDGE
 duplicatas em voo por credencial+chave (409). Injeta `X-Request-Id` (UUIDv7, repassado ao upstream) e
 `X-Edge-Latency-Us` em toda resposta; sobrescreve `X-Forwarded-For`/`-Proto` e remove os demais
 `X-Forwarded-*`. Uma requisição por conexão (`Connection: close`); `Transfer-Encoding` no pedido → 501.
+Tracing W3C (`src/tracing.rs`): `traceparent` válido mantém o trace-id e ganha um span novo da borda; ausente
+ou inválido inicia trace novo (`00-<32hex>-<16hex>-01`) e descarta o `tracestate`. O `traceparent` é sempre
+reescrito para o upstream e o trace-id volta em `X-Trace-Id` em toda resposta (inclusive 422/429/503 da borda).
+Circuit breaker (`src/circuit_breaker.rs`, `Arc<CircuitBreaker>` com `Mutex`): falha = erro de conexão/leitura
+com o upstream ou status ≥500 (4xx conta como sucesso). Abre com `EDGE_CB_FAILURE_THRESHOLD` (5) falhas
+consecutivas ou taxa > `EDGE_CB_FAILURE_RATE` (0.5) com ≥ `EDGE_CB_MIN_REQUESTS` (10) na janela deslizante
+`EDGE_CB_WINDOW_MS` (10000); aberto responde 503 com `Retry-After` sem tocar o upstream por `EDGE_CB_OPEN_MS`
+(15000); depois Half-Open libera uma única sonda (as demais recebem 503): status <500 fecha, falha reabre.
 O Laravel continua sendo a fonte da verdade da idempotência. `bootstrap/app.php` confia em proxies só em
 loopback (`trustProxies`), para o `throttle` por IP enxergar o cliente real.
 Build/execução: `cargo build --release` e `rust/edge_gateway/target/release/edge_gateway`.

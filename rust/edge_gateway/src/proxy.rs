@@ -3,11 +3,13 @@
 //! Cada conexão atende uma requisição (`Connection: close` nos dois lados): a resposta do upstream
 //! é repassada byte a byte até o EOF, sem precisar interpretar `chunked`.
 
+use crate::circuit_breaker::{CircuitBreaker, Permit, Settings};
 use crate::config::Config;
 use crate::http::{self, ParseError, Request};
 use crate::idempotency::{InFlightGuard, InFlightRegistry, is_uuid_v4_or_v7};
 use crate::rate_limit::{Decision, RateKey, RateLimiter};
 use crate::request_id::RequestIdGenerator;
+use crate::tracing::Trace;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -23,17 +25,35 @@ const LISTEN_BACKLOG: i32 = 4096;
 const STRIPPED_REQUEST_HEADERS: &[&str] = &[
     "connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "upgrade",
     "transfer-encoding", "content-length", "expect", "forwarded", "x-forwarded-for", "x-forwarded-host",
-    "x-forwarded-proto", "x-forwarded-port", "x-forwarded-prefix", "x-real-ip", "x-request-id",
+    "x-forwarded-proto", "x-forwarded-port", "x-forwarded-prefix", "x-real-ip", "x-request-id", "traceparent",
 ];
 const STRIPPED_RESPONSE_HEADERS: &[&str] =
-    &["connection", "keep-alive", "proxy-connection", "x-request-id", "x-edge-latency-us"];
+    &["connection", "keep-alive", "proxy-connection", "x-request-id", "x-trace-id", "x-edge-latency-us"];
 
 struct State {
     config: Config,
     limiter: RateLimiter,
     inflight: Arc<InFlightRegistry>,
     ids: RequestIdGenerator,
+    breaker: Arc<CircuitBreaker>,
     active: AtomicUsize,
+}
+
+/// Identificação da troca, devolvida em toda resposta (inclusive as geradas pela borda).
+struct Meta {
+    request_id: String,
+    trace: Trace,
+    started: Instant,
+}
+
+impl Meta {
+    fn new(state: &State, traceparent: Option<&[u8]>) -> Self {
+        Self {
+            request_id: state.ids.next(),
+            trace: Trace::from_header(traceparent, || state.ids.random_u64()),
+            started: Instant::now(),
+        }
+    }
 }
 
 pub struct Gateway {
@@ -51,6 +71,16 @@ impl Gateway {
             limiter: RateLimiter::new(config.rate_burst, config.rate_per_sec, 100_000),
             inflight: InFlightRegistry::new(config.inflight_capacity, inflight_ttl),
             ids: RequestIdGenerator::default(),
+            breaker: CircuitBreaker::new(
+                Settings {
+                    failure_threshold: config.breaker_failure_threshold,
+                    failure_rate: config.breaker_failure_rate,
+                    window: config.breaker_window,
+                    min_requests: config.breaker_min_requests,
+                    open_for: config.breaker_open_for,
+                },
+                Instant::now(),
+            ),
             active: AtomicUsize::new(0),
             config,
         };
@@ -116,7 +146,6 @@ impl Drop for ConnectionSlot {
 
 fn handle(state: &State, mut client: TcpStream) {
     let accepted = Instant::now();
-    let request_id = state.ids.next();
     let config = &state.config;
     let Ok(peer) = client.peer_addr() else { return };
     let _ = client.set_read_timeout(Some(config.client_timeout));
@@ -129,17 +158,27 @@ fn handle(state: &State, mut client: TcpStream) {
         Ok(ok) => ok,
         Err(error) => {
             if let Some((status, message)) = error.status() {
-                respond(&mut client, &Reply::message(status, message), &request_id, accepted);
+                respond(&mut client, &Reply::message(status, message), &Meta::new(state, None));
             }
             return;
         }
     };
     // X-Edge-Latency-Us mede do cabeçalho recebido até a resposta: exclui a lentidão do cliente.
-    let started = Instant::now();
+    let meta = Meta::new(state, request.header("traceparent"));
 
     let _inflight = match admit(state, &request, peer.ip()) {
         Ok(guard) => guard,
-        Err(reply) => return respond(&mut client, &reply, &request_id, started),
+        Err(reply) => return respond(&mut client, &reply, &meta),
+    };
+
+    // Circuito aberto: 503 imediato, sem ler o corpo nem tocar no PHP.
+    let permit = match state.breaker.acquire(Instant::now()) {
+        Ok(permit) => permit,
+        Err(retry_after) => {
+            let reply = Reply::message(503, "Serviço temporariamente indisponível. Tente novamente em instantes.")
+                .with_header("Retry-After", ceil_seconds(retry_after).to_string());
+            return respond(&mut client, &reply, &meta);
+        }
     };
 
     if request.expects_continue() && body.len() < request.content_length {
@@ -150,12 +189,16 @@ fn handle(state: &State, mut client: TcpStream) {
     }
     if let Err(error) = read_body(&mut client, &mut body, request.content_length) {
         if let Some((status, message)) = error.status() {
-            respond(&mut client, &Reply::message(status, message), &request_id, started);
+            respond(&mut client, &Reply::message(status, message), &meta);
         }
         return;
     }
 
-    forward(config, &mut client, &request, &body, peer.ip(), &request_id, started);
+    forward(config, &mut client, &request, &body, peer.ip(), &meta, permit);
+}
+
+fn ceil_seconds(duration: Duration) -> u64 {
+    duration.as_secs_f64().ceil().max(1.0) as u64
 }
 
 /// Decisões da borda, todas em memória e antes de qualquer byte ir para o PHP.
@@ -165,8 +208,7 @@ fn admit(state: &State, request: &Request, ip: IpAddr) -> Result<Option<InFlight
 
     for key in std::iter::once(RateKey::Ip(ip)).chain(credential.map(RateKey::Credential)) {
         if let Decision::Limited { retry_after } = state.limiter.check(key, now) {
-            let seconds = retry_after.as_secs_f64().ceil().max(1.0) as u64;
-            return Err(Reply::message(429, "Too Many Attempts.").with_header("Retry-After", seconds.to_string()));
+            return Err(Reply::message(429, "Too Many Attempts.").with_header("Retry-After", ceil_seconds(retry_after).to_string()));
         }
     }
 
@@ -203,10 +245,10 @@ fn read_body(client: &mut TcpStream, body: &mut Vec<u8>, length: usize) -> Resul
     }
 }
 
-fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u8], ip: IpAddr, request_id: &str, started: Instant) {
+fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u8], ip: IpAddr, meta: &Meta, permit: Permit) {
     let mut upstream = match TcpStream::connect_timeout(&config.upstream, config.upstream_connect_timeout) {
         Ok(stream) => stream,
-        Err(_) => return respond(client, &Reply::message(502, "Upstream indisponível."), request_id, started),
+        Err(_) => return upstream_failure(client, permit, meta, 502, "Upstream indisponível."),
     };
     let _ = upstream.set_read_timeout(Some(config.upstream_timeout));
     let _ = upstream.set_write_timeout(Some(config.upstream_timeout));
@@ -217,7 +259,8 @@ fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u
     out.extend_from_slice(format!("{} {} HTTP/1.1\r\n", request.method, request.target).as_bytes());
     for header in &request.headers {
         let name = header.name.to_ascii_lowercase();
-        if STRIPPED_REQUEST_HEADERS.contains(&name.as_str()) || connection_tokens.contains(&name) {
+        let orphan_tracestate = name == "tracestate" && !meta.trace.inherited; // W3C: sem traceparent válido, descarta
+        if orphan_tracestate || STRIPPED_REQUEST_HEADERS.contains(&name.as_str()) || connection_tokens.contains(&name) {
             continue;
         }
         push_header(&mut out, &header.name, &header.value);
@@ -227,25 +270,25 @@ fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u
     }
     push_header(&mut out, "X-Forwarded-For", ip.to_string().as_bytes());
     push_header(&mut out, "X-Forwarded-Proto", b"http");
-    push_header(&mut out, "X-Request-Id", request_id.as_bytes());
+    push_header(&mut out, "X-Request-Id", meta.request_id.as_bytes());
+    push_header(&mut out, "traceparent", meta.trace.traceparent().as_bytes());
     push_header(&mut out, "Connection", b"close");
     out.extend_from_slice(b"\r\n");
     out.extend_from_slice(body);
 
     if upstream.write_all(&out).is_err() {
-        return respond(client, &Reply::message(502, "Falha ao enviar a requisição ao upstream."), request_id, started);
+        return upstream_failure(client, permit, meta, 502, "Falha ao enviar a requisição ao upstream.");
     }
 
     let (head, rest) = match http::read_head(&mut upstream, MAX_RESPONSE_HEAD, Instant::now() + config.upstream_timeout) {
         Ok(ok) => ok,
-        Err(ParseError::Timeout) => {
-            return respond(client, &Reply::message(504, "Upstream não respondeu a tempo."), request_id, started);
-        }
-        Err(_) => return respond(client, &Reply::message(502, "Resposta inválida do upstream."), request_id, started),
+        Err(ParseError::Timeout) => return upstream_failure(client, permit, meta, 504, "Upstream não respondeu a tempo."),
+        Err(_) => return upstream_failure(client, permit, meta, 502, "Resposta inválida do upstream."),
     };
-    let Some(response_head) = rewrite_response_head(&head, request_id, started) else {
-        return respond(client, &Reply::message(502, "Resposta inválida do upstream."), request_id, started);
+    let Some((status, response_head)) = rewrite_response_head(&head, meta) else {
+        return upstream_failure(client, permit, meta, 502, "Resposta inválida do upstream.");
     };
+    permit.record(status < 500, Instant::now());
 
     if client.write_all(&response_head).and_then(|()| client.write_all(&rest)).is_ok() {
         let _ = io::copy(&mut upstream, client);
@@ -253,10 +296,17 @@ fn forward(config: &Config, client: &mut TcpStream, request: &Request, body: &[u
     let _ = client.shutdown(Shutdown::Write);
 }
 
-fn rewrite_response_head(head: &[u8], request_id: &str, started: Instant) -> Option<Vec<u8>> {
+fn upstream_failure(client: &mut TcpStream, permit: Permit, meta: &Meta, status: u16, message: &str) {
+    permit.record(false, Instant::now());
+    respond(client, &Reply::message(status, message), meta);
+}
+
+/// Devolve o status do upstream e o cabeçalho reescrito para o cliente.
+fn rewrite_response_head(head: &[u8], meta: &Meta) -> Option<(u16, Vec<u8>)> {
     let head = head.strip_suffix(b"\r\n\r\n")?;
     let mut lines = head.split(|&c| c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
     let status_line = lines.next().filter(|l| l.starts_with(b"HTTP/1.") && l.len() >= 12)?;
+    let status = std::str::from_utf8(&status_line[9..12]).ok()?.parse::<u16>().ok()?;
 
     let headers: Vec<(&[u8], &[u8])> = lines
         .filter_map(|line| line.iter().position(|&c| c == b':').map(|i| (&line[..i], line[i + 1..].trim_ascii())))
@@ -265,7 +315,7 @@ fn rewrite_response_head(head: &[u8], request_id: &str, started: Instant) -> Opt
         headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(b"connection")).map(|(_, v)| *v),
     );
 
-    let mut out = Vec::with_capacity(head.len() + 128);
+    let mut out = Vec::with_capacity(head.len() + 160);
     out.extend_from_slice(status_line);
     out.extend_from_slice(b"\r\n");
     for (name, value) in headers {
@@ -275,9 +325,9 @@ fn rewrite_response_head(head: &[u8], request_id: &str, started: Instant) -> Opt
         }
         push_header(&mut out, &String::from_utf8_lossy(name), value);
     }
-    push_edge_headers(&mut out, request_id, started);
+    push_edge_headers(&mut out, meta);
     out.extend_from_slice(b"Connection: close\r\n\r\n");
-    Some(out)
+    Some((status, out))
 }
 
 struct Reply {
@@ -303,7 +353,7 @@ impl Reply {
     }
 }
 
-fn respond(client: &mut TcpStream, reply: &Reply, request_id: &str, started: Instant) {
+fn respond(client: &mut TcpStream, reply: &Reply, meta: &Meta) {
     let mut out = Vec::with_capacity(256 + reply.body.len());
     out.extend_from_slice(format!("HTTP/1.1 {} {}\r\n", reply.status, reason(reply.status)).as_bytes());
     push_header(&mut out, "Content-Type", b"application/json");
@@ -313,7 +363,7 @@ fn respond(client: &mut TcpStream, reply: &Reply, request_id: &str, started: Ins
     for (name, value) in &reply.headers {
         push_header(&mut out, name, value.as_bytes());
     }
-    push_edge_headers(&mut out, request_id, started);
+    push_edge_headers(&mut out, meta);
     out.extend_from_slice(b"Connection: close\r\n\r\n");
     out.extend_from_slice(reply.body.as_bytes());
 
@@ -333,12 +383,13 @@ fn close_gracefully(client: &mut TcpStream) {
 fn reject_overloaded(mut stream: TcpStream, state: &State) {
     let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
     let reply = Reply::message(503, "Gateway sobrecarregado.").with_header("Retry-After", "1".into());
-    respond(&mut stream, &reply, &state.ids.next(), Instant::now());
+    respond(&mut stream, &reply, &Meta::new(state, None));
 }
 
-fn push_edge_headers(out: &mut Vec<u8>, request_id: &str, started: Instant) {
-    push_header(out, "X-Request-Id", request_id.as_bytes());
-    push_header(out, "X-Edge-Latency-Us", started.elapsed().as_micros().to_string().as_bytes());
+fn push_edge_headers(out: &mut Vec<u8>, meta: &Meta) {
+    push_header(out, "X-Request-Id", meta.request_id.as_bytes());
+    push_header(out, "X-Trace-Id", meta.trace.trace_id_hex().as_bytes());
+    push_header(out, "X-Edge-Latency-Us", meta.started.elapsed().as_micros().to_string().as_bytes());
 }
 
 fn push_header(out: &mut Vec<u8>, name: &str, value: &[u8]) {
@@ -392,12 +443,17 @@ mod tests {
 
     #[test]
     fn rewrites_upstream_head_with_edge_headers() {
-        let head = b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: keep-alive, X-Secret\r\nX-Secret: 1\r\nX-Request-Id: forged\r\nContent-Length: 2\r\n\r\n";
-        let out = String::from_utf8(rewrite_response_head(head, "rid", Instant::now()).unwrap()).unwrap();
+        let head = b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: keep-alive, X-Secret\r\nX-Secret: 1\r\nX-Request-Id: forged\r\nX-Trace-Id: forged\r\nContent-Length: 2\r\n\r\n";
+        let meta = Meta { request_id: "rid".into(), trace: Trace::from_header(None, || 0xabcd), started: Instant::now() };
+        let (status, out) = rewrite_response_head(head, &meta).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(status, 201);
         assert!(out.starts_with("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 2\r\n"));
         assert!(out.contains("X-Request-Id: rid\r\n") && !out.contains("forged") && !out.contains("X-Secret"));
+        assert!(out.contains(&format!("X-Trace-Id: {}\r\n", meta.trace.trace_id_hex())));
         assert!(out.contains("X-Edge-Latency-Us: ") && out.ends_with("Connection: close\r\n\r\n"));
-        assert!(rewrite_response_head(b"garbage\r\n\r\n", "rid", Instant::now()).is_none());
+        assert!(rewrite_response_head(b"garbage\r\n\r\n", &meta).is_none());
+        assert_eq!(rewrite_response_head(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", &meta).map(|r| r.0), Some(503));
     }
 
     #[test]

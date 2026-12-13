@@ -4,14 +4,16 @@ use edge_gateway::idempotency::is_uuid_v4_or_v7;
 use edge_gateway::{Config, Gateway};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const KEY: &str = "0192f1c4-7b2a-7c3d-8e4f-5a6b7c8d9e0f";
 
 struct Upstream {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
+    status: Arc<AtomicU16>,
 }
 
 impl Upstream {
@@ -19,14 +21,19 @@ impl Upstream {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let log = Arc::clone(&requests);
+        let status = Arc::new(AtomicU16::new(201));
+        let (log, code) = (Arc::clone(&requests), Arc::clone(&status));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let log = Arc::clone(&log);
-                std::thread::spawn(move || serve_one(stream, &log, delay));
+                let (log, code) = (Arc::clone(&log), Arc::clone(&code));
+                std::thread::spawn(move || serve_one(stream, &log, delay, code.load(Ordering::SeqCst)));
             }
         });
-        Self { addr, requests }
+        Self { addr, requests, status }
+    }
+
+    fn respond_with(&self, status: u16) {
+        self.status.store(status, Ordering::SeqCst);
     }
 
     fn hits(&self) -> usize {
@@ -34,7 +41,7 @@ impl Upstream {
     }
 }
 
-fn serve_one(mut stream: TcpStream, log: &Mutex<Vec<String>>, delay: Duration) {
+fn serve_one(mut stream: TcpStream, log: &Mutex<Vec<String>>, delay: Duration, status: u16) {
     let mut raw = Vec::new();
     let mut byte = [0u8; 1];
     while !raw.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
@@ -50,9 +57,11 @@ fn serve_one(mut stream: TcpStream, log: &Mutex<Vec<String>>, delay: Duration) {
     log.lock().unwrap().push(format!("{head}{}", String::from_utf8_lossy(&body)));
     std::thread::sleep(delay);
     // Resposta chunked + keep-alive: o gateway deve repassar o corpo intacto e forçar Connection: close.
-    let _ = stream.write_all(
-        b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n7\r\n{\"ok\":1\r\n1\r\n}\r\n0\r\n\r\n",
-    );
+    let _ = stream.write_all(format!("HTTP/1.1 {status} Upstream\r\n").as_bytes()).and_then(|()| {
+        stream.write_all(
+            b"Content-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n7\r\n{\"ok\":1\r\n1\r\n}\r\n0\r\n\r\n",
+        )
+    });
 }
 
 fn gateway(upstream: SocketAddr, tune: impl FnOnce(&mut Config)) -> SocketAddr {
@@ -239,4 +248,148 @@ fn upstream_timeout_returns_504() {
     let upstream = Upstream::start(Duration::from_secs(3));
     let addr = gateway(upstream.addr, |c| c.upstream_timeout = Duration::from_millis(300));
     assert_eq!(send(addr, "GET / HTTP/1.1\r\nHost: a\r\n\r\n").status, 504);
+}
+
+const GET: &str = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+fn dead_address() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap() // porta liberada ao sair do escopo
+}
+
+#[test]
+fn propagates_a_valid_traceparent_and_returns_the_trace_id() {
+    let upstream = Upstream::start(Duration::ZERO);
+    let addr = gateway(upstream.addr, |_| {});
+
+    let res = send(addr, &format!("GET / HTTP/1.1\r\nHost: a\r\ntraceparent: {TRACEPARENT}\r\ntracestate: vendor=abc\r\n\r\n"));
+    assert_eq!(res.header("X-Trace-Id"), Some("4bf92f3577b34da6a3ce929d0e0e4736"));
+
+    let seen = upstream.requests.lock().unwrap()[0].clone();
+    let forwarded = seen.lines().find_map(|l| l.strip_prefix("traceparent: ")).unwrap();
+    assert!(forwarded.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-") && forwarded.ends_with("-01"));
+    assert_ne!(forwarded, TRACEPARENT, "a borda envia o próprio span como parent");
+    assert_eq!(seen.matches("traceparent:").count(), 1);
+    assert!(seen.contains("tracestate: vendor=abc\r\n"));
+}
+
+#[test]
+fn starts_a_new_trace_when_traceparent_is_missing_or_invalid() {
+    let upstream = Upstream::start(Duration::ZERO);
+    let addr = gateway(upstream.addr, |_| {});
+
+    let missing = send(addr, GET);
+    let invalid = send(addr, "GET / HTTP/1.1\r\nHost: a\r\ntraceparent: 00-zz-yy-01\r\ntracestate: vendor=abc\r\n\r\n");
+    for res in [&missing, &invalid] {
+        let trace_id = res.header("X-Trace-Id").unwrap();
+        assert!(trace_id.len() == 32 && trace_id.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+    assert_ne!(missing.header("X-Trace-Id"), invalid.header("X-Trace-Id"));
+
+    let seen = upstream.requests.lock().unwrap()[1].clone();
+    let forwarded = seen.lines().find_map(|l| l.strip_prefix("traceparent: ")).unwrap();
+    assert_eq!(&forwarded[3..35], invalid.header("X-Trace-Id").unwrap());
+    assert!(!seen.contains("00-zz-yy-01") && !seen.contains("tracestate"), "tracestate órfão é descartado");
+
+    let rejected = send(addr, "POST /api/v1/transfers HTTP/1.1\r\nHost: a\r\nIdempotency-Key: x\r\n\r\n");
+    assert_eq!(rejected.status, 422);
+    assert!(rejected.header("X-Trace-Id").is_some(), "respostas da borda também levam o trace");
+}
+
+#[test]
+fn opens_the_circuit_after_consecutive_connection_failures() {
+    let addr = gateway(dead_address(), |_| {});
+    for _ in 0..5 {
+        assert_eq!(send(addr, GET).status, 502);
+    }
+
+    let started = Instant::now();
+    let res = send(addr, GET);
+    assert_eq!(res.status, 503);
+    assert_eq!(res.header("Retry-After"), Some("15"));
+    assert!(res.header("X-Trace-Id").is_some() && res.body.contains("indisponível"));
+    assert!(started.elapsed() < Duration::from_millis(500), "rejeição imediata, sem tentar conectar");
+}
+
+#[test]
+fn upstream_5xx_opens_the_circuit_without_further_upstream_hits() {
+    let upstream = Upstream::start(Duration::ZERO);
+    upstream.respond_with(500);
+    let addr = gateway(upstream.addr, |_| {});
+
+    let statuses: Vec<u16> = (0..8).map(|_| send(addr, GET).status).collect();
+    assert_eq!(statuses, [500, 500, 500, 500, 500, 503, 503, 503]);
+    assert_eq!(upstream.hits(), 5, "com o circuito aberto o PHP não recebe nada");
+}
+
+#[test]
+fn client_errors_do_not_count_as_upstream_failures() {
+    let upstream = Upstream::start(Duration::ZERO);
+    upstream.respond_with(404);
+    let addr = gateway(upstream.addr, |_| {});
+    assert!((0..8).all(|_| send(addr, GET).status == 404));
+    assert_eq!(upstream.hits(), 8);
+}
+
+#[test]
+fn half_open_probe_success_closes_the_circuit() {
+    let upstream = Upstream::start(Duration::ZERO);
+    upstream.respond_with(503);
+    let addr = gateway(upstream.addr, |c| c.breaker_open_for = Duration::from_millis(300));
+    for _ in 0..5 {
+        send(addr, GET);
+    }
+    assert_eq!(send(addr, GET).status, 503);
+    assert_eq!(upstream.hits(), 5);
+
+    upstream.respond_with(201);
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(send(addr, GET).status, 201, "sonda chega ao upstream");
+    assert_eq!(upstream.hits(), 6);
+    assert!((0..5).all(|_| send(addr, GET).status == 201), "circuito fechado");
+    assert_eq!(upstream.hits(), 11);
+}
+
+#[test]
+fn half_open_probe_failure_reopens_the_circuit() {
+    let upstream = Upstream::start(Duration::ZERO);
+    upstream.respond_with(500);
+    let addr = gateway(upstream.addr, |c| c.breaker_open_for = Duration::from_millis(300));
+    for _ in 0..5 {
+        send(addr, GET);
+    }
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(send(addr, GET).status, 500, "a sonda falha");
+    let res = send(addr, GET);
+    assert_eq!((res.status, upstream.hits()), (503, 6), "reaberto: nova rejeição imediata");
+}
+
+#[test]
+fn only_one_probe_is_sent_while_half_open() {
+    let upstream = Upstream::start(Duration::from_millis(400));
+    upstream.respond_with(500);
+    let addr = gateway(upstream.addr, |c| c.breaker_open_for = Duration::from_millis(200));
+    for _ in 0..5 {
+        send(addr, GET);
+    }
+    std::thread::sleep(Duration::from_millis(250));
+    upstream.respond_with(201);
+
+    let barrier = Arc::new(Barrier::new(6));
+    let statuses: Vec<u16> = (0..6)
+        .map(|_| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                send(addr, GET).status
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+
+    assert_eq!(statuses.iter().filter(|&&s| s == 201).count(), 1, "{statuses:?}");
+    assert_eq!(statuses.iter().filter(|&&s| s == 503).count(), 5, "{statuses:?}");
+    assert_eq!(upstream.hits(), 6);
 }

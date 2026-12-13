@@ -26,6 +26,12 @@ impl RequestIdGenerator {
         Self::format(millis, a, b)
     }
 
+    /// 64 bits imprevisíveis (ids de trace/span).
+    pub fn random_u64(&self) -> u64 {
+        let n = self.counter.fetch_add(1, Ordering::Relaxed);
+        self.random.hash_one((n, 2u8))
+    }
+
     fn format(millis: u64, a: u64, b: u64) -> String {
         let rand_a = (a >> 52) & 0x0fff;
         let rand_b = b & 0x3fff_ffff_ffff_ffff;

@@ -17,6 +17,14 @@ pub struct Config {
     pub client_timeout: Duration,
     pub upstream_connect_timeout: Duration,
     pub upstream_timeout: Duration,
+    /// Circuit breaker: falhas consecutivas que abrem o circuito.
+    pub breaker_failure_threshold: u32,
+    /// Circuit breaker: taxa de falhas (0–1] na janela acima da qual o circuito abre.
+    pub breaker_failure_rate: f64,
+    pub breaker_window: Duration,
+    /// Volume mínimo na janela para a taxa valer.
+    pub breaker_min_requests: u32,
+    pub breaker_open_for: Duration,
 }
 
 impl Default for Config {
@@ -32,6 +40,11 @@ impl Default for Config {
             client_timeout: Duration::from_secs(10),
             upstream_connect_timeout: Duration::from_secs(2),
             upstream_timeout: Duration::from_secs(30),
+            breaker_failure_threshold: 5,
+            breaker_failure_rate: 0.5,
+            breaker_window: Duration::from_secs(10),
+            breaker_min_requests: 10,
+            breaker_open_for: Duration::from_secs(15),
         }
     }
 }
@@ -54,6 +67,11 @@ impl Config {
             client_timeout: millis(&get, "EDGE_CLIENT_TIMEOUT_MS", d.client_timeout)?,
             upstream_connect_timeout: millis(&get, "EDGE_UPSTREAM_CONNECT_TIMEOUT_MS", d.upstream_connect_timeout)?,
             upstream_timeout: millis(&get, "EDGE_UPSTREAM_TIMEOUT_MS", d.upstream_timeout)?,
+            breaker_failure_threshold: parse(&get, "EDGE_CB_FAILURE_THRESHOLD", d.breaker_failure_threshold)?,
+            breaker_failure_rate: parse(&get, "EDGE_CB_FAILURE_RATE", d.breaker_failure_rate)?,
+            breaker_window: millis(&get, "EDGE_CB_WINDOW_MS", d.breaker_window)?,
+            breaker_min_requests: parse(&get, "EDGE_CB_MIN_REQUESTS", d.breaker_min_requests)?,
+            breaker_open_for: millis(&get, "EDGE_CB_OPEN_MS", d.breaker_open_for)?,
         };
         config.validate()?;
         Ok(config)
@@ -69,10 +87,18 @@ impl Config {
         if self.max_connections == 0 || self.inflight_capacity == 0 {
             return Err("EDGE_MAX_CONNECTIONS e EDGE_INFLIGHT_CAPACITY devem ser >= 1".into());
         }
+        if self.breaker_failure_threshold == 0 || self.breaker_min_requests == 0 {
+            return Err("EDGE_CB_FAILURE_THRESHOLD e EDGE_CB_MIN_REQUESTS devem ser >= 1".into());
+        }
+        if !(self.breaker_failure_rate > 0.0 && self.breaker_failure_rate <= 1.0) {
+            return Err("EDGE_CB_FAILURE_RATE deve estar em (0, 1]".into());
+        }
         for (name, value) in [
             ("EDGE_CLIENT_TIMEOUT_MS", self.client_timeout),
             ("EDGE_UPSTREAM_CONNECT_TIMEOUT_MS", self.upstream_connect_timeout),
             ("EDGE_UPSTREAM_TIMEOUT_MS", self.upstream_timeout),
+            ("EDGE_CB_WINDOW_MS", self.breaker_window),
+            ("EDGE_CB_OPEN_MS", self.breaker_open_for),
         ] {
             if value.is_zero() {
                 return Err(format!("{name} deve ser > 0"));
@@ -114,5 +140,8 @@ mod tests {
         assert!(Config::from_lookup(|n| (n == "EDGE_RATE_BURST").then(|| "0".into())).is_err());
         assert!(Config::from_lookup(|n| (n == "EDGE_RATE_PER_SEC").then(|| "NaN".into())).is_err());
         assert!(Config::from_lookup(|n| (n == "EDGE_UPSTREAM").then(|| "localhost".into())).is_err());
+        assert!(Config::from_lookup(|n| (n == "EDGE_CB_FAILURE_RATE").then(|| "1.5".into())).is_err());
+        assert!(Config::from_lookup(|n| (n == "EDGE_CB_FAILURE_THRESHOLD").then(|| "0".into())).is_err());
+        assert_eq!(Config::default().breaker_open_for, Duration::from_secs(15));
     }
 }
