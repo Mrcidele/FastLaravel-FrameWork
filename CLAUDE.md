@@ -104,6 +104,23 @@ php artisan test               # suíte completa
 (cd rust/edge_gateway && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
 ```
 
+Equivalente via `Makefile` (`make help` lista os alvos):
+
+| Comando | O que faz |
+|---|---|
+| `make build-rust` | `cargo build --release` do `ledger_engine` (`.so` do FFI) e do `edge_gateway` |
+| `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test` e PHPStan nível 8 |
+| `make test-all` | Compila os crates (evita `.so` com ABI antiga) e roda `cargo test` nos dois + `php artisan test` |
+| `make dev` | `scripts/dev.sh`: Laravel em `LARAVEL_UPSTREAM` (padrão `127.0.0.1:8000`; Octane se instalado, senão `artisan serve`), `queue:work` e o gateway em `EDGE_LISTEN` (padrão `127.0.0.1:8080`). Ctrl+C ou a queda de qualquer processo encerra todos |
+| `make reconcile` | `php artisan finance:reconcile-wallets --sync` (saldos + cadeia HMAC; exit 1 se divergir) |
+| `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |
+
+`docker/supervisord.conf` (caminhos em `/var/www/html`, usuário `www-data`): `laravel-octane`
+(FrankenPHP, `127.0.0.1:8000`, 4 workers), `rust-edge-gateway` (`0.0.0.0:8080` → `127.0.0.1:8000`, via
+`EDGE_LISTEN`/`EDGE_UPSTREAM`), `laravel-worker` (2 processos) e `laravel-scheduler` (`schedule:work`).
+Exige `laravel/octane` e o binário do FrankenPHP, que não estão no `composer.json`. No FrankenPHP o FFI não
+roda com `ffi.enable=preload`; só os workers de fila e o scheduler (CLI) usam o motor Rust do ledger.
+
 ## Instalação offline do PHPStan (Composer com 403 do GitHub)
 
 Em ambientes cujo acesso ao GitHub é restrito, `composer install` pode falhar com
