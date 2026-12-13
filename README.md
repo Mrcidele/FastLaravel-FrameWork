@@ -8,7 +8,152 @@ Carteira digital com ledger financeiro imutável. A arquitetura é híbrida:
 
 A persistência fica no **PostgreSQL 16** (ledger particionado por mês) e no **Redis 7**.
 
-As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.md). Este README é a visão geral técnica.
+As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.md). Este README é o guia de uso.
+
+## Sumário
+
+1. [Quickstart local (`make dev`)](#quickstart-local-make-dev)
+2. [Docker (`docker compose up`)](#docker-docker-compose-up)
+3. [Observabilidade (`--profile observability`)](#observabilidade---profile-observability)
+4. [Arquitetura](#arquitetura)
+5. [Garantias de segurança e consistência](#garantias-de-segurança-e-consistência)
+6. [Endpoints](#endpoints-apiv1)
+7. [Contrato OpenAPI](#contrato-openapi)
+8. [SDKs TypeScript e PHP](#sdks-typescript-e-php)
+9. [Carga e caos](#carga-e-caos)
+10. [Release check](#release-check)
+11. [Comandos](#comandos)
+12. [Variáveis de ambiente](#variáveis-de-ambiente)
+13. [CI/CD](#cicd)
+14. [Estrutura](#estrutura)
+
+## Quickstart local (`make dev`)
+
+Requisitos: PHP ≥ 8.3 (com `pdo_sqlite`; `ffi` para o motor nativo, `pcntl`/`posix` para vários workers), Composer,
+Rust 1.85+ (`cargo`), `openssl`, `curl` e `jq`. Node ≥ 22.18 só para o SDK TypeScript.
+
+1. Instale e gere a configuração local (SQLite):
+
+```bash
+composer install && cp .env.example .env && php artisan key:generate
+```
+
+2. Gere os segredos obrigatórios (chave da cadeia HMAC e segredos de assinatura):
+
+```bash
+sed -i "s|^LEDGER_HMAC_KEYS=.*|LEDGER_HMAC_KEYS='{\"1\":\"base64:$(openssl rand -base64 32)\"}'|; s|^API_SIGNING_SECRET=.*|API_SIGNING_SECRET=$(openssl rand -hex 32)|; s|^DEPOSIT_WEBHOOK_SECRET=.*|DEPOSIT_WEBHOOK_SECRET=$(openssl rand -hex 32)|" .env
+```
+
+3. Crie o banco e rode as migrations:
+
+```bash
+touch database/database.sqlite && php artisan migrate
+```
+
+4. Suba a stack (compila os crates Rust; Laravel em `127.0.0.1:8000`, `queue:work` e gateway em `127.0.0.1:8080`;
+   Ctrl+C ou a queda de qualquer processo encerra todos):
+
+```bash
+make dev
+```
+
+5. Em outro terminal, crie duas contas com saldo (depósito pelo ledger) e tokens Sanctum. Os tokens vão só para o
+   arquivo (permissão 0600), nunca para o terminal:
+
+```bash
+php artisan dev:load-fixtures --users=2 --balance=100000 --output=storage/app/fixtures.json
+```
+
+6. Consulte a carteira pela borda:
+
+```bash
+TOKEN=$(jq -r '.[0].token' storage/app/fixtures.json) && curl -s http://127.0.0.1:8080/api/v1/wallet -H "Authorization: Bearer $TOKEN" -H 'Accept: application/json'
+```
+
+7. Transfira para a segunda conta pela chave (e-mail). O `dev:signed-curl` imprime um `curl` com `X-Timestamp`,
+   `X-Signature` e `Idempotency-Key`, válido por 60s:
+
+```bash
+TO=$(jq -r '.[1].email' storage/app/fixtures.json) && php artisan dev:signed-curl POST /api/v1/transfers "{\"to_key\":\"$TO\",\"amount_cents\":1500,\"description\":\"Quickstart\"}" --token="$TOKEN" | sh
+```
+
+8. Audite saldos e cadeia HMAC:
+
+```bash
+make reconcile
+```
+
+Os testes rodam em SQLite em memória (`php artisan test`); os de PostgreSQL (particionamento) são pulados ali e rodam com
+`DB_CONNECTION=pgsql`. Para gerar uma feature nova nas camadas do projeto: `make feature name=Order/CreateOrder`.
+
+## Docker (`docker compose up`)
+
+O `.env` do host precisa de `APP_KEY`, `DB_PASSWORD`, `LEDGER_HMAC_KEYS` e `API_SIGNING_SECRET` (o compose falha sem elas).
+
+```bash
+docker compose up -d --build
+```
+
+```bash
+docker compose exec app php artisan migrate --force
+```
+
+```bash
+curl -fsS http://127.0.0.1:8080/up
+```
+
+A imagem é multi-stage: `rust:1.85-slim` compila os crates e `dunglas/frankenphp:php8.4` é o runtime, com `pdo_pgsql`,
+`ffi`, `redis` e `pcntl`. O `docker/entrypoint.sh` gera `config:cache`, `route:cache` e `event:cache` na partida (dependem
+das variáveis do container). O supervisord roda:
+
+| Programa | Processo | `LOG_EXECUTION_CONTEXT` |
+|---|---|---|
+| `laravel-octane` | `docker/start-http.sh` em `127.0.0.1:8000` (Octane/FrankenPHP → `frankenphp php-server` → `artisan serve`) | `http` |
+| `rust-edge-gateway` | `edge_gateway` em `0.0.0.0:8080` → `127.0.0.1:8000` | — |
+| `laravel-worker` ×2 | `queue:work` (carteiras, notificações, webhooks) | `queue` |
+| `laravel-scheduler` | `schedule:work` (reconciliação 02:00, outbox 1 min, partições mensal) | `scheduler` |
+
+Só a porta 8080 é publicada (`EDGE_PUBLIC_PORT` muda o lado do host); PostgreSQL e Redis (AOF) ficam na rede interna,
+com healthchecks e volumes persistentes. Os logs saem em JSON no stderr do container (`docker compose logs -f app`).
+
+## Observabilidade (`--profile observability`)
+
+Prometheus e Grafana ficam fora do boot padrão:
+
+```bash
+docker compose --profile observability up -d
+```
+
+- **Grafana:** `http://127.0.0.1:3000` (só no host local), com o datasource Prometheus provisionado
+  (`docker/observability/grafana/provisioning/`). Defina `GRAFANA_ADMIN_PASSWORD` no `.env`.
+- **Prometheus:** `docker/observability/prometheus.yml`, com `network_mode: service:app`, coleta
+  `127.0.0.1:8080/edge/metrics` a cada 15s. A porta 9090 fica só na rede interna (o Grafana usa `http://app:9090`).
+- **Métricas da borda:** `GET /edge/metrics` no gateway, formato Prometheus, só para conexões de loopback; qualquer
+  outra origem recebe 403, e `X-Forwarded-For` não conta. Não passa pelo rate limit nem pelo circuit breaker e não chega
+  ao Laravel. Os contadores zeram quando o gateway reinicia.
+
+| Métrica | Tipo | Significado |
+|---|---|---|
+| `edge_requests_total{code}` | counter | Respostas enviadas ao cliente, da borda ou do upstream, por status (sem contar o próprio `/edge/metrics`). |
+| `edge_rate_limited_total` | counter | Requisições recusadas com 429 pelo token bucket. |
+| `edge_circuit_breaker_state` | gauge | `0` closed, `1` open, `2` half_open. |
+| `edge_upstream_errors_total{kind}` | counter | Falhas do upstream: `connect`, `send`, `timeout`, `invalid_response`, `status_5xx`. |
+
+```bash
+docker compose exec app curl -s http://127.0.0.1:8080/edge/metrics
+```
+
+- **Logs JSON:** com `LOG_CHANNEL=json_structured` (padrão no compose), cada registro é uma linha JSON em `LOG_JSON_STREAM`
+  (padrão stderr) com `message`, `level_name`, `datetime`, `context` e `extra`:
+
+```json
+{"message":"...","context":{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"},"level":200,"level_name":"INFO","channel":"production","datetime":"...","extra":{"execution":"http","user_id":42}}
+```
+
+`trace_id` é o mesmo do `traceparent` e do `X-Trace-Id` devolvido pela borda. `execution` vale `http`, `queue`, `scheduler`
+ou `cli`. `user_id` só aparece com usuário autenticado e é só o id: sem e-mail, nome ou token. Comandos de
+`Schedule::command()` rodam em subprocesso com saída em `/dev/null`, então o que eles escrevem em stderr não chega ao log
+do container.
 
 ## Arquitetura
 
@@ -54,6 +199,31 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
                                           │   partições (mensal)             │
                                           └──────────────────────────────────┘
 ```
+
+Fluxo de uma transferência (`POST /api/v1/transfers`):
+
+1. **Borda (Rust):** a borda valida o HTTP e aplica o token bucket por IP e por token (429). Depois exige
+   `Idempotency-Key` UUID v4/v7 (422) e barra a duplicata em voo (409). Por fim consulta o circuit breaker (503 sem tocar
+   no PHP). Gera `X-Request-Id`, reescreve o `traceparent` e repassa ao Laravel.
+2. **Laravel:** `TraceContextMiddleware` compartilha o `trace_id` nos logs. `VerifyPayloadSignatureMiddleware` confere
+   `X-Signature`/`X-Timestamp` (401). Depois vêm `auth:sanctum` e `throttle`.
+3. **Camadas:** `TransferFundsRequest` higieniza e valida, `toDto()` cria o DTO e `TransferFundsService` abre a
+   transação. Repositórios Eloquent tratam a persistência e o Resource whitelista a resposta.
+4. **Transação:** trava `transfers` e depois `wallets` em ordem crescente de `user_id`. Grava o par DEBIT/CREDIT com
+   `entry_hash` encadeado (via `RustLedgerBridge` → `libledger_engine.so`, ou fallback PHP byte-idêntico), o registro em
+   `transfers` e a mensagem do outbox, tudo no mesmo commit.
+5. **Assíncrono:** `finance:process-outbox` entrega o webhook assinado com backoff. A reconciliação diária reverifica
+   saldos e cadeia.
+
+| Componente | Local | Papel |
+|---|---|---|
+| Edge Gateway | `rust/edge_gateway/` | Reverse proxy std only: rate limit, idempotência em voo, circuit breaker, tracing W3C, Request-ID e `/edge/metrics`. |
+| Motor do ledger | `rust/ledger_engine/` | `cdylib` (ABI 2) com `compute_entry_hash` e `verify_ledger_batch`, chamado via FFI. |
+| API | `app/Http/` | Controllers finos, FormRequests, Resources e middlewares de trace, assinatura e cabeçalhos de segurança. |
+| Domínio | `app/Services/`, `app/DTOs/`, `app/Repositories/` | Regras de negócio, transações e locks, e queries Eloquent atrás de interfaces. |
+| Assíncrono | `app/Jobs/`, `app/Listeners/`, `routes/console.php` | Criação de carteira, outbox de webhooks, reconciliação e partições. |
+| Observabilidade | `app/Logging/Ops/`, `docker/observability/` | Logs JSON (`trace_id`, `execution`, `user_id`), Prometheus e Grafana. |
+| SDKs | `sdk/php/`, `sdk/typescript/` | Clientes tipados que assinam e geram `Idempotency-Key`/`traceparent`. |
 
 ## Garantias de segurança e consistência
 
@@ -111,25 +281,138 @@ uma rota da API não estiver documentada, e o CI valida o arquivo com `openapi-s
 python3 -m pip install openapi-spec-validator && python3 -m openapi_spec_validator docs/openapi.yaml
 ```
 
-## SDKs
+## SDKs TypeScript e PHP
 
-Clientes tipados que assinam, geram `Idempotency-Key` e propagam `traceparent` sozinhos (uso no servidor):
+Os dois clientes seguem `docs/openapi.yaml`. Em cada escrita geram `Idempotency-Key` (UUIDv4, ou a informada para
+reenvio), `X-Timestamp`, `X-Signature` e `traceparent` W3C. O corpo JSON é serializado uma vez e enviado exatamente
+como assinado. Uso **só no servidor**: o segredo de assinatura não pode ir para o cliente final.
+
+| | PHP (`sdk/php/`) | TypeScript (`sdk/typescript/`) |
+|---|---|---|
+| Runtime | PHP ^8.4 (roda em 8.3), `Illuminate\Http\Client\Factory` | Node ≥ 22.18, zero dependências (`fetch` + Web Crypto) |
+| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `getOpsHealth` | os mesmos |
+| Escrita | `WriteResult<T>`: `data`, `replayed` (HTTP 200), `idempotencyKey`, `traceId` | idem |
+| Erros | `AuthenticationException` (401), `ConflictException` (409), `ValidationException` (422, `errors`), `RateLimitException` (429, `retryAfter`), `ServiceUnavailableException` (503, `retryAfter`), `TransportException` (rede), `UnexpectedResponseException` | `AuthenticationError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`, `TransportError`, `UnexpectedResponseError`, todos `LedgerEdgeError` |
+| Testes | `php artisan test --filter=Sdk` | `cd sdk/typescript && node --test 'test/*.test.ts'` |
+
+PHP (namespace `FastLaravel\LedgerSdk\`, autoload em `autoload-dev` da raiz):
 
 ```php
-$client = new FastLaravel\LedgerSdk\LedgerEdgeClient(new Illuminate\Http\Client\Factory, 'http://127.0.0.1:8080', $token, $apiSigningSecret);
-$result = $client->transfer(FastLaravel\LedgerSdk\Models\TransferInput::toKey('bia@example.com', 1500, 'Aluguel'));
+use FastLaravel\LedgerSdk\Exceptions\RateLimitException;
+use FastLaravel\LedgerSdk\LedgerEdgeClient;
+use FastLaravel\LedgerSdk\Models\TransferInput;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Support\Str;
+
+$client = new LedgerEdgeClient(new Factory, 'http://127.0.0.1:8080', $token, $apiSigningSecret, timeoutSeconds: 10.0);
+$input = TransferInput::toKey('bia@example.com', 1500, 'Aluguel');
+$key = (string) Str::uuid(); // fixada para o reenvio ser idempotente
+
+try {
+    $result = $client->transfer($input, $key);
+} catch (RateLimitException $e) {
+    sleep($e->retryAfter ?? 1);
+    $result = $client->transfer($input, $key); // mesma chave: no máximo uma transferência
+}
+echo $result->data->referenceId, $result->replayed ? ' (reenvio)' : '';
 ```
+
+TypeScript (importa o `.ts` direto; `typescript`/`@types/node` são opcionais, só para `tsc --noEmit` após `npm ci`):
 
 ```ts
-import { LedgerEdgeClient } from './sdk/typescript/src/client.ts';
-const client = new LedgerEdgeClient({ baseUrl: 'http://127.0.0.1:8080', token, signingSecret });
-const { data, replayed } = await client.transfer({ to_key: 'bia@example.com', amount_cents: 1500, description: 'Aluguel' });
+import { LedgerEdgeClient, RateLimitError } from './sdk/typescript/src/client.ts';
+
+const client = new LedgerEdgeClient({ baseUrl: 'http://127.0.0.1:8080', token, signingSecret, timeoutMs: 10_000 });
+const input = { to_key: 'bia@example.com', amount_cents: 1500, description: 'Aluguel' };
+const idempotencyKey = crypto.randomUUID(); // fixada para o reenvio ser idempotente
+
+let result;
+try {
+    result = await client.transfer(input, { idempotencyKey });
+} catch (error) {
+    if (!(error instanceof RateLimitError)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, (error.retryAfter ?? 1) * 1000));
+    result = await client.transfer(input, { idempotencyKey });
+}
+console.log(result.data.reference_id, result.replayed);
 ```
 
-`sdk/php/` (PHP ^8.4, `Illuminate\Http\Client`) e `sdk/typescript/` (zero dependências: `fetch` + Web Crypto, Node ≥ 22.18)
-expõem `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal` e `getOpsHealth`, com erros tipados
-para 401, 409, 422, 429 e 503. Os vetores de `sdk/test-vectors/signature.json` garantem que as duas assinaturas batem
-byte a byte com o `VerifyPayloadSignatureMiddleware`.
+`sdk/test-vectors/signature.json`, calculado fora dos SDKs (Python `hmac`), garante que as duas assinaturas batem byte a
+byte com o `VerifyPayloadSignatureMiddleware`. `tests/Feature/Sdk/LedgerEdgeClientTest.php` exercita o cliente PHP pelo
+kernel real (rotas, middleware, Sanctum e banco).
+
+## Carga e caos
+
+`make load-test` (`scripts/load-smoke.sh`) usa só `curl`, `openssl`, `jq` e `php` contra a stack já no ar (`make dev`).
+Exit 1 em qualquer falha:
+
+| Fase | O que verifica |
+|---|---|
+| Contas | `dev:load-fixtures`: usuários, carteira e saldo via depósito (ledger), tokens com expiração em JSON 0600. |
+| Leituras | Rajada de `GET /api/v1/wallet`. |
+| Transferências | Concorrentes e assinadas por id, e-mail e telefone (201, 422 só por saldo, 429 tolerado). |
+| Idempotência | A mesma `Idempotency-Key` ×10 em paralelo: um único 201 e um único `reference_id`. |
+| Borda | Gateway próprio (`LOAD_EDGE_PORT`, 18081): chave inválida → 422, flood → 429 com `Retry-After`, p95 < 50ms. |
+| Caos | Gateway (`LOAD_CHAOS_GATEWAY_PORT`, 18082) diante de `tests/load/chaos-upstream.php`: Closed → 500 ×3 → Open (503, upstream intocado) → Half-Open (uma sonda) → Closed. |
+| k6 | Se instalado: `tests/load/k6_financial_stress.js` e `tests/load/k6_chaos_breaker.js` (instruções no topo de cada um). |
+| Consistência | Soma dos saldos conservada e `finance:reconcile-wallets --sync` sem divergência. |
+
+Para concorrência real no Laravel, use PostgreSQL (um `.env.<APP_ENV>` fora do git, com `APP_ENV=<env>` nos dois lados),
+vários workers e o rate limit do gateway principal afrouxado:
+
+```bash
+PHP_CLI_SERVER_WORKERS=8 php artisan serve --port=8000
+```
+
+```bash
+EDGE_RATE_BURST=500 EDGE_RATE_PER_SEC=200 rust/edge_gateway/target/release/edge_gateway
+```
+
+```bash
+make load-test
+```
+
+## Release check
+
+```bash
+make release-check
+```
+
+`scripts/release-check.sh` roda as etapas em sequência, sem parar na primeira falha. No fim imprime um relatório e sai
+com exit 1 se alguma etapa falhar:
+
+| Etapa | O que faz |
+|---|---|
+| 1. Lint | `make lint-all`: Clippy `-D warnings`, Pint `--test`, PHPStan nível 8 e `tsc --noEmit` (se instalado). |
+| 2. Testes | `make test-all`: Rust (unitários e integração dos dois crates), PHPUnit e SDK TS. |
+| 3. Segurança | Em `git ls-files`: nenhum `.env` além do `.env.example`, nenhuma chave privada (cabeçalho PEM/OpenSSH no conteúdo ou nome `*.pem`, `*.key`, `id_rsa`…), nenhum binário (`.so`, `.dylib`, `.dll`, `.a`, `.o` ou cabeçalho ELF/Mach-O/PE). |
+| 4a. `docker-compose.yml` | `docker compose config` no boot padrão e com `--profile observability`, com valores fictícios para as variáveis obrigatórias. Sem Docker, usa PyYAML. |
+| 4b. `docker/supervisord.conf` | Sintaxe INI, `command` em todo `[program:*]`, caminhos do repositório existentes e `environment` bem formado. |
+| 4c. `docs/openapi.yaml` | `openapi-spec-validator`. Sem ele, só YAML + `openapi: 3.1` + `paths`. |
+
+Uma etapa cuja ferramenta falta aparece como `PULADA`, com o motivo, e não reprova. Nada é baixado.
+
+## Comandos
+
+| `make` | O que faz |
+|---|---|
+| `make help` | Lista os alvos. |
+| `make build-rust` | `cargo build --release` do `ledger_engine` (`.so` do FFI) e do `edge_gateway`. |
+| `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test`, PHPStan nível 8 (`app/` + `sdk/php/src/`) e `tsc --noEmit` do SDK TS, se instalado. |
+| `make test-all` | Compila os crates e roda `cargo test` nos dois, `php artisan test` e `node --test` do SDK TS. |
+| `make release-check` | Auditoria de release (`scripts/release-check.sh`, abaixo). |
+| `make dev` | Laravel, `queue:work` e gateway locais (SQLite). Ctrl+C encerra todos. |
+| `make reconcile` | `finance:reconcile-wallets --sync`: saldos e cadeia HMAC (exit 1 se divergir). |
+| `make prod-up` | Compila, gera caches e sobe o `docker/supervisord.conf`. |
+| `make feature name=Order/CreateOrder` | Gera Request, DTO, Service, Resource e teste da feature (`make:domain-feature`). |
+| `make load-test` | Smoke de carga e caos contra a stack no ar (`scripts/load-smoke.sh`, abaixo). |
+| `make signed-curl method=POST path=/api/v1/transfers payload='{...}' token=...` | Imprime um `curl` assinado, válido por 60s (`dev:signed-curl`). |
+
+| Artisan | Agenda | O que faz |
+|---|---|---|
+| `finance:reconcile-wallets [--sync]` | diário, 02:00 | Compara saldo e ledger e reverifica a cadeia HMAC. |
+| `finance:process-outbox [--limit=100]` | a cada minuto | Enfileira os webhooks pendentes vencidos. |
+| `finance:ensure-ledger-partitions [--months=2]` | mensal, dia 1, 03:00 | Cria as partições do mês atual e dos próximos. No SQLite não faz nada. |
 
 ## Variáveis de ambiente
 
@@ -158,50 +441,6 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `GRAFANA_PORT` / `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `3000` / `admin` / `admin` | Grafana do profile `observability`, publicado só em `127.0.0.1`. |
 | `PROMETHEUS_RETENTION` | `15d` | Retenção do TSDB do Prometheus. |
 
-## Comandos
-
-| `make` | O que faz |
-|---|---|
-| `make help` | Lista os alvos. |
-| `make build-rust` | `cargo build --release` do `ledger_engine` (`.so` do FFI) e do `edge_gateway`. |
-| `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test` e PHPStan nível 8. |
-| `make test-all` | Compila os crates e roda `cargo test` nos dois e `php artisan test`. |
-| `make dev` | Laravel, `queue:work` e gateway locais (SQLite). Ctrl+C encerra todos. |
-| `make reconcile` | `finance:reconcile-wallets --sync`: saldos e cadeia HMAC (exit 1 se divergir). |
-| `make prod-up` | Compila, gera caches e sobe o `docker/supervisord.conf`. |
-| `make feature name=Order/CreateOrder` | Gera Request, DTO, Service, Resource e teste da feature (`make:domain-feature`). |
-| `make load-test` | Smoke de carga e caos contra a stack no ar (`scripts/load-smoke.sh`, abaixo). |
-| `make signed-curl method=POST path=/api/v1/transfers payload='{...}' token=...` | Imprime um `curl` assinado, válido por 60s (`dev:signed-curl`). |
-
-| Artisan | Agenda | O que faz |
-|---|---|---|
-| `finance:reconcile-wallets [--sync]` | diário, 02:00 | Compara saldo e ledger e reverifica a cadeia HMAC. |
-| `finance:process-outbox [--limit=100]` | a cada minuto | Enfileira os webhooks pendentes vencidos. |
-| `finance:ensure-ledger-partitions [--months=2]` | mensal, dia 1, 03:00 | Cria as partições do mês atual e dos próximos. No SQLite não faz nada. |
-
-## Carga e caos
-
-`make load-test` (`scripts/load-smoke.sh`) usa só `curl`, `openssl`, `jq` e `php` contra a stack já no ar
-(`make dev`): cria contas com saldo via depósito (`php artisan dev:load-fixtures`), dispara leituras e transferências
-concorrentes assinadas (inclusive a mesma `Idempotency-Key` em paralelo), mede o bloqueio da borda (422/429,
-p95 < 50ms), força o circuit breaker por Closed → Open → Half-Open → Closed com um upstream de caos e termina
-conferindo a soma dos saldos e `finance:reconcile-wallets --sync`. Com o [k6](https://k6.io) instalado, também roda
-`tests/load/k6_financial_stress.js` e `tests/load/k6_chaos_breaker.js` (instruções no topo de cada arquivo).
-
-Para concorrência real no Laravel, suba com PostgreSQL e vários workers, e afrouxe o rate limit do gateway principal:
-
-```bash
-PHP_CLI_SERVER_WORKERS=8 php artisan serve --port=8000
-```
-
-```bash
-EDGE_RATE_BURST=500 EDGE_RATE_PER_SEC=200 rust/edge_gateway/target/release/edge_gateway
-```
-
-```bash
-make load-test
-```
-
 ## CI/CD
 
 `.github/workflows/ci.yml` roda em push para `main`/`claude/**` e em pull requests:
@@ -210,59 +449,6 @@ make load-test
 |---|---|
 | `rust` (matriz `ledger_engine`, `edge_gateway`) | Toolchain 1.85 (a mesma do Dockerfile), cache do Cargo, `cargo clippy --locked --all-targets -- -D warnings` e `cargo test --locked`. |
 | `laravel` | PHP 8.4 (`pdo_pgsql`, `ffi`, `pcntl`, `mbstring`, `bcmath`) com service `postgres:16-alpine`. Compila o `ledger_engine`, instala o Composer, valida o OpenAPI, roda Pint, PHPStan e `php artisan test --fail-on-skipped` contra o PostgreSQL e, no fim, `finance:reconcile-wallets --sync` exigindo `motor: rust-ffi`. |
-
-## Desenvolvimento
-
-```bash
-composer install && cp .env.example .env && php artisan key:generate
-```
-
-```bash
-php artisan migrate
-```
-
-```bash
-make dev
-```
-
-O desenvolvimento usa SQLite e `artisan serve`, com o gateway em `127.0.0.1:8080`. Os testes rodam em SQLite em memória; os testes exclusivos de PostgreSQL (particionamento) são pulados ali e rodam quando `DB_CONNECTION=pgsql`.
-
-## Produção (Docker)
-
-O `.env` do host precisa de `APP_KEY`, `DB_PASSWORD`, `LEDGER_HMAC_KEYS` e `API_SIGNING_SECRET`.
-
-```bash
-docker compose up -d --build
-```
-
-```bash
-docker compose exec app php artisan migrate --force
-```
-
-A imagem é multi-stage: `rust:1.85-slim` compila os crates e `dunglas/frankenphp:php8.4` é o runtime, com `pdo_pgsql`, `ffi`, `redis` e `pcntl`. O supervisord roda o HTTP na porta 8000, o gateway na 8080, dois workers e o scheduler. Só a porta 8080 é publicada; PostgreSQL e Redis ficam na rede interna, com healthchecks e volumes persistentes.
-
-## Observabilidade
-
-```bash
-docker compose --profile observability up -d
-```
-
-- **Logs:** com `LOG_CHANNEL=json_structured` (padrão no compose), cada log é uma linha JSON em stderr: `message`, `level_name`, `datetime`, `context` (inclui o `trace_id` do `traceparent`, o mesmo do `X-Trace-Id`) e `extra` (`execution`: `http`, `queue`, `scheduler` ou `cli`; `user_id` quando há usuário autenticado, sem e-mail, nome ou token).
-- **Métricas da borda:** `GET /edge/metrics` no gateway, em formato Prometheus, só para conexões de loopback (as demais recebem 403, sem considerar `X-Forwarded-For`). Não passa pelo rate limit nem pelo circuit breaker e não chega ao Laravel.
-
-| Métrica | Tipo | Significado |
-|---|---|---|
-| `edge_requests_total{code}` | counter | Respostas enviadas ao cliente, da borda ou do upstream, por status (sem contar o próprio `/edge/metrics`). |
-| `edge_rate_limited_total` | counter | Requisições recusadas com 429 pelo token bucket. |
-| `edge_circuit_breaker_state` | gauge | `0` closed, `1` open, `2` half_open. |
-| `edge_upstream_errors_total{kind}` | counter | Falhas do upstream: `connect`, `send`, `timeout`, `invalid_response`, `status_5xx`. |
-
-- **Prometheus** (`docker/observability/prometheus.yml`) roda com `network_mode: service:app` e coleta `127.0.0.1:8080/edge/metrics` a cada 15s. A porta 9090 fica só na rede interna.
-- **Grafana** fica em `http://127.0.0.1:3000`, com o datasource Prometheus provisionado (`docker/observability/grafana/provisioning/`). Defina `GRAFANA_ADMIN_PASSWORD` no `.env`.
-
-```bash
-curl -s http://127.0.0.1:8080/edge/metrics
-```
 
 ## Estrutura
 
@@ -276,5 +462,5 @@ rust/ledger_engine/  cdylib do HMAC encadeado (FFI, ABI 2)
 docker/         entrypoint, start-http.sh, supervisord.conf e observability/ (Prometheus, Grafana)
 stubs/          tipos do FFI para o PHPStan
 tests/          Feature (HTTP, filas, PostgreSQL), Unit e load/ (k6 + upstream de caos)
-scripts/        dev.sh e load-smoke.sh
+scripts/        dev.sh, load-smoke.sh e release-check.sh
 ```

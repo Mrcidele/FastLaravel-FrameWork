@@ -325,12 +325,25 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | `make build-rust` | `cargo build --release` do `ledger_engine` (`.so` do FFI) e do `edge_gateway` |
 | `make lint-all` | Clippy `-D warnings` nos dois crates, `pint --test`, PHPStan nível 8 (`app/` + `sdk/php/src/`) e `tsc --noEmit` do SDK TS quando instalado |
 | `make test-all` | Compila os crates (evita `.so` com ABI antiga) e roda `cargo test` nos dois, `php artisan test` e `node --test` do SDK TS |
+| `make release-check` | `scripts/release-check.sh`: auditoria de release (abaixo); exit 1 se qualquer etapa falhar |
 | `make dev` | `scripts/dev.sh`: Laravel em `LARAVEL_UPSTREAM` (padrão `127.0.0.1:8000`; Octane se instalado, senão `artisan serve`), `queue:work` e o gateway em `EDGE_LISTEN` (padrão `127.0.0.1:8080`). Ctrl+C ou a queda de qualquer processo encerra todos |
 | `make reconcile` | `php artisan finance:reconcile-wallets --sync` (saldos + cadeia HMAC; exit 1 se divergir) |
 | `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |
 | `make feature name=Dominio/Acao` | `php artisan make:domain-feature`: gera a feature nas camadas do projeto (abaixo) |
 | `make load-test` | `scripts/load-smoke.sh`: carga, borda (422/429, p95 < 50ms), caos no circuit breaker e reconciliação contra a stack no ar |
 | `make signed-curl method=POST path=/api/v1/... [payload='{...}'] [token=...]` | `php artisan dev:signed-curl`: imprime curl assinado |
+
+Release check (`scripts/release-check.sh`, `make release-check`): roda todas as etapas mesmo após uma falha e imprime
+um relatório (`OK`/`FALHOU`/`PULADA` com detalhe e tempo; `PULADA` = ferramenta ausente, não reprova; nada é baixado):
+1. `make lint-all`; 2. `make test-all` (resume os totais de Rust, PHPUnit e SDK TS); 3. segurança em `git ls-files`: nenhum
+`.env` além do `.env.example`, nenhuma chave privada (cabeçalho PEM/OpenSSH/PGP no conteúdo via `git grep`, ou nomes
+`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa`/`id_ed25519`…) e nenhum binário (`.so`, `.dylib`, `.dll`, `.a`, `.o`,
+`.exe` ou cabeçalho ELF/Mach-O/PE); 4a. `docker compose config --quiet` do arquivo com e sem `--profile observability`
+(valores fictícios para as variáveis `:?`; sem Docker, PyYAML + serviços esperados); 4b. `docker/supervisord.conf` via
+`configparser` (`[supervisord]`, `command` em cada `[program:*]`, caminhos `/var/www/html/...` do repositório existentes
+exceto `target/`, `environment` `CHAVE="valor"` separado por vírgula); 4c. `openapi-spec-validator` (sem ele, YAML +
+`openapi: 3.1` + `paths`). Arquivo novo que precise ser versionado e caia numa dessas regras (ex.: fixture de chave em
+teste) exige ajustar o script, não contorná-lo. Antes de um release, rode também a suíte no PostgreSQL.
 
 CI (`.github/workflows/ci.yml`, push em `main`/`claude/**` e pull requests; os demais workflows vêm do
 esqueleto do Laravel): job `rust` (matriz `ledger_engine`/`edge_gateway`, toolchain **1.85** igual ao Dockerfile,
