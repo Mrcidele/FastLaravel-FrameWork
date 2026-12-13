@@ -9,10 +9,23 @@ use App\DTOs\Finance\WalletBalanceSnapshotDTO;
 use App\Enums\Finance\EntryType;
 use App\Models\LedgerEntry;
 use App\Models\Wallet;
+use Illuminate\Contracts\Pagination\CursorPaginator;
 
 interface WalletRepositoryInterface
 {
     public function findByUserIdForUpdate(int $userId): ?Wallet;
+
+    /**
+     * Leitura sem trava (pode ir para a réplica de leitura).
+     */
+    public function findByUserId(int $userId): ?Wallet;
+
+    /**
+     * Extrato da carteira do mais recente para o mais antigo, paginado por cursor (id desc).
+     *
+     * @return CursorPaginator<int, LedgerEntry>
+     */
+    public function paginateLedgerEntries(int $walletId, ?EntryType $type = null, int $perPage = 25, ?string $cursor = null): CursorPaginator;
 
     /**
      * Leitura sem trava, usada só para descobrir a ordem de travamento por user_id.

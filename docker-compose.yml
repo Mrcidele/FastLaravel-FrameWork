@@ -17,6 +17,7 @@ services:
       LOG_CHANNEL: stderr
       DB_CONNECTION: pgsql
       DB_HOST: postgres
+      DB_READ_HOST: ${DB_READ_HOST:-}
       DB_PORT: "5432"
       DB_DATABASE: ${DB_DATABASE:-fastlaravel}
       DB_USERNAME: ${DB_USERNAME:-fastlaravel}

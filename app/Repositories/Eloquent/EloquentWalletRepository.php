@@ -11,6 +11,7 @@ use App\Models\LedgerEntry;
 use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use App\Services\Rust\RustLedgerBridge;
+use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Support\Collection;
 
 final readonly class EloquentWalletRepository implements WalletRepositoryInterface
@@ -24,6 +25,21 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
     public function findByUserIdForUpdate(int $userId): ?Wallet
     {
         return $this->model->newQuery()->where('user_id', $userId)->lockForUpdate()->first();
+    }
+
+    public function findByUserId(int $userId): ?Wallet
+    {
+        return $this->model->newQuery()->where('user_id', $userId)->first();
+    }
+
+    public function paginateLedgerEntries(int $walletId, ?EntryType $type = null, int $perPage = 25, ?string $cursor = null): CursorPaginator
+    {
+        return $this->ledgerEntry->newQuery()
+            ->select(['id', 'reference_id', 'type', 'amount_cents', 'balance_after_cents', 'description', 'created_at'])
+            ->where('wallet_id', $walletId)
+            ->when($type !== null, static fn ($query) => $query->where('type', $type))
+            ->orderByDesc('id')
+            ->cursorPaginate($perPage, ['*'], 'cursor', $cursor);
     }
 
     public function findUserIdByWalletId(int $walletId): int

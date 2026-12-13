@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers\Api\V1;
+
+use App\Http\Requests\Finance\ListLedgerEntriesRequest;
+use App\Http\Resources\Finance\LedgerEntryResource;
+use App\Http\Resources\Finance\WalletResource;
+use App\Services\Finance\WalletQueryService;
+use Illuminate\Auth\AuthenticationException;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+
+/**
+ * Sem parâmetro de carteira na rota: o escopo é sempre o usuário autenticado (sem IDOR).
+ */
+final readonly class WalletController
+{
+    public function show(Request $request, WalletQueryService $service): WalletResource
+    {
+        $user = $request->user() ?? throw new AuthenticationException;
+
+        return WalletResource::make($service->findForUser($user->id));
+    }
+
+    public function entries(ListLedgerEntriesRequest $request, WalletQueryService $service): AnonymousResourceCollection
+    {
+        $dto = $request->toDto();
+        $entries = $service->listEntries($dto);
+
+        if ($dto->type !== null) {
+            $entries->appends('type', $dto->type->value);
+        }
+
+        return LedgerEntryResource::collection($entries);
+    }
+}

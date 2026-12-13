@@ -12,7 +12,7 @@ cliente ──► :8080 rust/edge_gateway (std only)            ← única porta
             ──► 127.0.0.1:8000 Laravel 13 (Octane/FrankenPHP → FrankenPHP php-server → artisan serve)
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
                   RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
-            ──► PostgreSQL 16 (ledger imutável por triggers)   Redis 7 (filas, cache, locks atômicos)
+            ──► PostgreSQL 16 (ledger imutável por triggers; leituras em DB_READ_HOST)   Redis 7 (filas, cache, locks atômicos)
             queue:work ×2 (carteiras, notificações, webhooks) · schedule:work (reconciliação 02:00, outbox 1 min)
 ```
 
@@ -81,6 +81,16 @@ Corpo `{"id","type","created_at","data"}` (idêntico entre tentativas; o recepto
 Redirects não são seguidos; resposta não-2xx ou falha de conexão/timeout incrementa `attempts` com backoff de
 1, 2, 4 e 8 min; na 5ª falha vira `failed` (dead letter, log `error`). Config em `config/finance.php`
 (`WEBHOOK_TARGET_URL`, `WEBHOOK_SIGNING_SECRET`, `WEBHOOK_TIMEOUT`); sem URL ou segredo nada é enviado.
+
+Consulta (`WalletController`, `auth:sanctum` + `throttle:60,1,wallet`; o prefixo separa o contador por usuário
+do das transferências): `GET /api/v1/wallet` → `WalletResource` (`balance_cents`, `currency`) e
+`GET /api/v1/wallet/entries?type=credit|debit&cursor=...` → `LedgerEntryResource::collection` paginada por cursor
+(`WalletRepositoryInterface::paginateLedgerEntries()`, `id desc`, 25 por página, `meta.next_cursor`; índice
+`(wallet_id, id)`). Nenhuma rota recebe id de carteira: o escopo é sempre `$request->user()->id` (sem IDOR);
+cursor forjado → 422 no `ListLedgerEntriesRequest`; usuário sem carteira → 404.
+Read/write splitting (`pgsql`): leituras em `DB_READ_HOST` (fallback `DB_HOST`), escritas em `DB_HOST`,
+`sticky => true`. Transações e `lockForUpdate()` sempre usam o primário; leituras fora de transação (ex.:
+caminho rápido de idempotência, extrato) podem ver a réplica atrasada.
 
 Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.balance_cents` com a soma
 do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\TransferController;
 use App\Http\Controllers\Api\V1\UserController;
+use App\Http\Controllers\Api\V1\WalletController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
@@ -19,4 +20,10 @@ Route::prefix('v1')->group(function (): void {
         ->whereUuid('referenceId')
         ->middleware(['auth:sanctum', 'throttle:20,1'])
         ->name('api.v1.transfers.refund');
+
+    // Prefixo "wallet": sem ele o contador por usuário seria o mesmo das rotas de transferência.
+    Route::middleware(['auth:sanctum', 'throttle:60,1,wallet'])->group(function (): void {
+        Route::get('/wallet', [WalletController::class, 'show'])->name('api.v1.wallet.show');
+        Route::get('/wallet/entries', [WalletController::class, 'entries'])->name('api.v1.wallet.entries');
+    });
 });

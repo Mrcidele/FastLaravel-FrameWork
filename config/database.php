@@ -90,6 +90,15 @@ return [
             'driver' => 'pgsql',
             'url' => env('DB_URL'),
             'host' => env('DB_HOST', '127.0.0.1'),
+            // Leituras sem trava vão para a réplica; transações e SELECT ... FOR UPDATE usam o primário,
+            // e "sticky" mantém no primário as leituras da mesma requisição após uma escrita.
+            'read' => [
+                'host' => [env('DB_READ_HOST') ?: env('DB_HOST', '127.0.0.1')],
+            ],
+            'write' => [
+                'host' => [env('DB_HOST', '127.0.0.1')],
+            ],
+            'sticky' => true,
             'port' => env('DB_PORT', '5432'),
             'database' => env('DB_DATABASE', 'laravel'),
             'username' => env('DB_USERNAME', 'root'),
