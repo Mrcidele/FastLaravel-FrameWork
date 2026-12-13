@@ -3,6 +3,9 @@ includes:
 
 parameters:
     level: 8
+    # Analisa como PHP 8.4 (imagem Docker e CI), qualquer que seja o PHP local: assinaturas como
+    # FFI::new() mudaram entre 8.3 e 8.4.
+    phpVersion: 80400
     paths:
         - app/
     stubFiles:

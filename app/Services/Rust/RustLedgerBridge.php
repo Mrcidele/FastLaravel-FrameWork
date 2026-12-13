@@ -381,7 +381,8 @@ final readonly class RustLedgerBridge
 
     private static function allocate(FFI $ffi, string $type): CData
     {
-        return $ffi->new($type) ?? throw new RuntimeException("FFI não alocou {$type}.");
+        // Desde o PHP 8.4 FFI::new() nunca devolve null: falha de alocação lança FFI\Exception.
+        return $ffi->new($type);
     }
 
     private static function load(?string $libraryPath): ?FFI

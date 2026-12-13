@@ -185,7 +185,7 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 ## Validação obrigatória
 
 ```sh
-./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/
+./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/, phpVersion 8.4 (independe do PHP local)
 ./vendor/bin/pint              # formatação (preset Laravel)
 php artisan test               # suíte completa (SQLite; testes de PostgreSQL são pulados)
 DB_CONNECTION=pgsql DB_HOST=... php artisan test   # mesma suíte no PostgreSQL 16, inclusive particionamento
