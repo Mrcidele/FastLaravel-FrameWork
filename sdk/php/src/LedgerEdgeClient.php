@@ -13,10 +13,12 @@ use FastLaravel\LedgerSdk\Exceptions\ServiceUnavailableException;
 use FastLaravel\LedgerSdk\Exceptions\TransportException;
 use FastLaravel\LedgerSdk\Exceptions\UnexpectedResponseException;
 use FastLaravel\LedgerSdk\Exceptions\ValidationException;
+use FastLaravel\LedgerSdk\Models\AccountLimits;
 use FastLaravel\LedgerSdk\Models\EntryType;
 use FastLaravel\LedgerSdk\Models\Exchange;
 use FastLaravel\LedgerSdk\Models\ExchangeInput;
 use FastLaravel\LedgerSdk\Models\LedgerEntryPage;
+use FastLaravel\LedgerSdk\Models\LimitsInput;
 use FastLaravel\LedgerSdk\Models\OpsHealth;
 use FastLaravel\LedgerSdk\Models\Refund;
 use FastLaravel\LedgerSdk\Models\Transfer;
@@ -134,6 +136,16 @@ final readonly class LedgerEdgeClient
         $response = $this->send('POST', '/api/v1/wallets/exchange', $input->toPayload(), $key, $traceparent);
 
         return new WriteResult(Exchange::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
+    }
+
+    /**
+     * PUT assinado. Redução vale na hora; aumento volta em pending* até effectiveAt (carência de 24h).
+     */
+    public function updateLimits(LimitsInput $input, ?string $traceparent = null): AccountLimits
+    {
+        $response = $this->send('PUT', '/api/v1/wallet/limits', $input->toPayload(), self::uuidV4(), $traceparent);
+
+        return AccountLimits::fromArray($this->data($response));
     }
 
     /**

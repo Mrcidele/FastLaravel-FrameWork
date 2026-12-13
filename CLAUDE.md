@@ -164,6 +164,23 @@ saldo < valor → `InsufficientFundsException` (422), `appendLedgerEntry(DEBIT)`
 gasto duplo enquanto o pagamento externo processa; chave `{Idempotency-Key}:withdrawal`) e outbox
 `withdrawal.requested` com `destination` (sempre na carteira principal). Confirmação/estorno de saque falho ainda não existe.
 O payload do outbox implementa `App\Contracts\Finance\WebhookPayload` (`aggregateId()`, `toArray()`).
+Limites e velocity (`account_limits`, uma linha por usuário, `unique(user_id)`): `daily_limit_cents` (500000),
+`nightly_limit_cents` (100000, janela 20:00–06:00), `single_tx_limit_cents` (200000), `pending_*_limit_cents` e
+`effective_at`. Provisionados pelo `CreateUserWalletListener` junto com a carteira (`firstOrCreateForUser`); a migration
+cria a linha padrão dos usuários existentes; sem linha valem os padrões (`AccountLimitsDTO::defaults()`). Horário local em
+`finance.limits.timezone` (`LIMITS_TIMEZONE`, padrão `America/Sao_Paulo`). `PUT /api/v1/wallet/limits` (assinatura +
+`auth:sanctum` + `throttle:10,1,limits`; `UpdateAccountLimitsRequest` (campos opcionais, ao menos um, 0–100000000) →
+`UpdateAccountLimitsDTO` → `UpdateAccountLimitsService` → `AccountLimitsResource`): em transação com a linha travada,
+primeiro aplica pendências vencidas; valor ≤ atual vale na hora (e descarta a pendência daquele campo), valor maior vira
+pendente com `effective_at` = agora + 24h (`INCREASE_GRACE_HOURS`). Pendência vencida é aplicada ao ler
+(`AccountLimitsDTO::matured()`), sem job. `TransactionPolicyGuardService` roda no `TransferFundsService` e no
+`RequestWithdrawalService` dentro da transação, depois do lock das carteiras e antes do teste de saldo:
+`assertTransferAllowed()` / `assertWithdrawalAllowed()` → `TransactionLimitExceededException` (422) para valor >
+`single_tx_limit_cents`, débitos desde o início da noite + valor > `nightly_limit_cents` (só entre 20h e 6h) e débitos
+desde a meia-noite local + valor > `daily_limit_cents`; as somas vêm do ledger (`TransactionPolicyRepositoryInterface::sumDebitsSince()`,
+todo `DEBIT` da carteira principal, inclusive câmbio e estorno; índice `(wallet_id, created_at)`). Velocity: ≥ 3 débitos
+iguais (mesmo valor e mesmo destinatário, contando os shards dele; no saque, mesmo `destination`) nos últimos 5 minutos →
+`VelocityLimitExceededException` (429, `Retry-After: 300`). Replay idempotente é resolvido antes do guard.
 
 Ops (`OpsController`, `GET /api/v1/ops/health`, `auth:sanctum` + `throttle:60,1,ops`): `OpsHealthService` reúne
 `RustLedgerBridge::isNative()`/`engine()`, `currentKeyVersion()` (sem chave configurada → `null`),
@@ -287,7 +304,7 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
   Fases: contas via `php artisan dev:load-fixtures --users= --balance= --output= [--ttl=]` (usuário + carteira +
   saldo por `ProcessDepositService`, ou seja, pelo ledger; tokens Sanctum com expiração gravados num JSON 0600, nunca
   no terminal; recusado em produção); rajada de `GET /api/v1/wallet`; transferências assinadas concorrentes por id,
-  e-mail e telefone (aceita 201, 422 só de saldo insuficiente e 429) e a mesma `Idempotency-Key` ×10 em paralelo
+  e-mail e telefone (aceita 201, 422 só de saldo insuficiente ou limite e 429) e a mesma `Idempotency-Key` ×10 em paralelo
   (um único 201, demais 200/409, um único `reference_id`); borda num gateway próprio (`LOAD_EDGE_PORT`, 18081,
   burst 30): chave inválida → 422 do gateway, flood → 429 com `Retry-After`, p95 < 50ms; caos num gateway
   (`LOAD_CHAOS_GATEWAY_PORT`, 18082; limiar 3, aberto 2s) diante de `tests/load/chaos-upstream.php` (`php -S` em
@@ -322,7 +339,8 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
   - `LedgerEdgeClient` é `final readonly` sobre `Illuminate\Http\Client\Factory`, sem seguir redirects, com timeout.
   - Métodos: `getWallet()`, `listEntries(?EntryType, ?cursor)`, `transfer(TransferInput::toUser()|toKey())`,
     `refundTransfer()`, `requestWithdrawal(WithdrawalInput)`, `createWallet(currency)`,
-    `exchangeCurrency(ExchangeInput)`, `shardWallet(walletId, shards)` (token de administrador) e `getOpsHealth()`. As escritas devolvem
+    `exchangeCurrency(ExchangeInput)`, `updateLimits(LimitsInput)` (devolve `AccountLimits`), `shardWallet(walletId, shards)`
+    (token de administrador) e `getOpsHealth()`. As escritas devolvem
     `WriteResult<T>` (`data`, `replayed`, `idempotencyKey`, `traceId`).
   - Modelos `final readonly` com `fromArray()` validado por `Models\Json`: campo fora do contrato →
     `UnexpectedResponseException`.

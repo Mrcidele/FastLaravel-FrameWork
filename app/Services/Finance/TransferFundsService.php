@@ -32,6 +32,7 @@ final readonly class TransferFundsService
         private TransferRepositoryInterface $transferRepository,
         private OutboxWebhookRepositoryInterface $outboxRepository,
         private UserRepositoryInterface $userRepository,
+        private TransactionPolicyGuardService $policyGuard,
     ) {}
 
     public function execute(TransferDTO $dto): TransferResultDTO
@@ -76,6 +77,9 @@ final readonly class TransferFundsService
                 if ($from->currency !== $to->currency) {
                     throw new CurrencyMismatchException('As carteiras de origem e destino usam moedas diferentes.');
                 }
+
+                // Limites e velocity com a carteira de origem travada (replays já saíram acima).
+                $this->policyGuard->assertTransferAllowed($from, $to->user_id, $dto->amountCents);
 
                 if ($from->balance_cents < $dto->amountCents) {
                     throw new InsufficientFundsException('Saldo insuficiente para a transferência.');

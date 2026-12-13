@@ -111,6 +111,25 @@ export interface WalletShards {
     shards: Array<{ wallet_id: number; shard_index: number; balance_cents: number }>;
 }
 
+/** Campo ausente = limite não alterado. Redução vale na hora; aumento só após 24h. */
+export interface LimitsInput {
+    daily_limit_cents?: number;
+    nightly_limit_cents?: number;
+    single_tx_limit_cents?: number;
+}
+
+export interface AccountLimits {
+    daily_limit_cents: number;
+    nightly_limit_cents: number;
+    single_tx_limit_cents: number;
+    pending: {
+        daily_limit_cents: number | null;
+        nightly_limit_cents: number | null;
+        single_tx_limit_cents: number | null;
+        effective_at: string | null;
+    };
+}
+
 export interface DatabaseConnectionStatus {
     ok: boolean;
     latency_ms: number | null;
@@ -325,6 +344,24 @@ export class LedgerEdgeClient {
         }, options);
     }
 
+    /** PUT assinado; aumento volta em `pending` até `effective_at` (carência de 24h). */
+    async updateLimits(input: LimitsInput, options: CallOptions = {}): Promise<AccountLimits> {
+        const payload: JsonBody = {};
+        for (const field of ['daily_limit_cents', 'nightly_limit_cents', 'single_tx_limit_cents'] as const) {
+            const value = input[field];
+            if (value === undefined) continue;
+            if (!Number.isSafeInteger(value) || value < 0) {
+                throw new TypeError(`${field} deve ser um inteiro >= 0.`);
+            }
+            payload[field] = value;
+        }
+        if (Object.keys(payload).length === 0) {
+            throw new TypeError('Informe ao menos um limite.');
+        }
+
+        return data<AccountLimits>(await this.#send('PUT', '/api/v1/wallet/limits', payload, uuidV4(), options));
+    }
+
     /** Administrativo (token com is_admin): divide a carteira em até `shards` sub-carteiras; 200 = já existiam. */
     async shardWallet(walletId: number, shards = 8, options: WriteOptions = {}): Promise<WriteResult<WalletShards>> {
         if (!Number.isSafeInteger(walletId) || walletId < 1 || !Number.isSafeInteger(shards) || shards < 1) {
@@ -347,7 +384,7 @@ export class LedgerEdgeClient {
     }
 
     async #send(
-        method: 'GET' | 'POST',
+        method: 'GET' | 'POST' | 'PUT',
         pathAndQuery: string,
         payload: JsonBody | null,
         idempotencyKey: string | null,

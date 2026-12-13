@@ -185,7 +185,7 @@ export function transfers() {
     }
     check(res, {
         'transfer 201|422|429': (r) => [201, 422, 429].includes(r.status),
-        '422 só por saldo insuficiente': (r) => r.status !== 422 || String(r.json('message')).includes('Saldo insuficiente'),
+        '422 só por saldo ou limite': (r) => r.status !== 422 || /Saldo insuficiente|Valor acima do limite/.test(String(r.json('message'))),
     });
 }
 

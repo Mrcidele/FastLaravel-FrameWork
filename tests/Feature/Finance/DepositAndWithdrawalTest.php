@@ -199,10 +199,11 @@ final class DepositAndWithdrawalTest extends TestCase
     {
         $this->deposit()->assertCreated();
 
-        for ($i = 0; $i < 20; $i++) {
-            $this->withdraw(1)->assertCreated();
+        // Valores distintos: saques idênticos em rajada seriam barrados antes pelo velocity check.
+        for ($i = 1; $i <= 20; $i++) {
+            $this->withdraw($i)->assertCreated();
         }
-        $this->withdraw(1)->assertTooManyRequests();
+        $this->withdraw(21)->assertTooManyRequests();
 
         // O contador de saques não consome o das transferências.
         $this->postSigned(route('api.v1.transfers.store'), [

@@ -94,6 +94,46 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+  /api/v1/wallet/limits:
+    put:
+      tags: [Wallet]
+      operationId: updateAccountLimits
+      summary: Altera os limites transacionais do usuário
+      description: |
+        Limites aplicados a transferências e saques (dentro da transação, com a carteira travada): por transação,
+        noturno (soma dos débitos entre 20h e 6h) e diário (soma dos débitos do dia no Ledger), no fuso
+        `LIMITS_TIMEZONE`. Redução vale na hora; aumento fica em `pending` até `effective_at` (carência de 24h,
+        reiniciada a cada novo aumento). Ao menos um campo é obrigatório.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAccountLimitsRequest'
+      responses:
+        '200':
+          description: Limites vigentes e pendentes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AccountLimits'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /api/v1/wallet/entries:
     get:
       tags: [Wallet]
@@ -243,6 +283,8 @@ paths:
         normalizado no servidor). Chave inexistente, ambígua ou sem carteira → 422 com mensagem genérica
         (sem enumeração de contas). Na transferência por chave a resposta traz `to_key` no lugar de
         `to_user_id`. Repetição com a mesma `Idempotency-Key` e o mesmo payload → 200 com o resultado original.
+        Acima de um limite (por transação, noturno ou diário; ver `PUT /api/v1/wallet/limits`) → 422; a partir
+        de 3 transferências idênticas (mesmo valor e destinatário) em 5 minutos → 429 com `Retry-After`.
       security:
         - sanctum: []
       parameters:
@@ -388,7 +430,8 @@ paths:
       summary: Solicitação de saque
       description: |
         Debita a carteira imediatamente (bloqueio preventivo contra gasto duplo enquanto o pagamento externo
-        processa) e publica o webhook `withdrawal.requested`. Saldo insuficiente → 422.
+        processa) e publica o webhook `withdrawal.requested`. Saldo insuficiente ou limite excedido → 422; a partir
+        de 3 saques idênticos (mesmo valor e destino) em 5 minutos → 429 com `Retry-After`.
       security:
         - sanctum: []
       parameters:
@@ -1045,6 +1088,42 @@ components:
                 minimum: 1
               balance_cents:
                 type: integer
+    LimitCents:
+      type: integer
+      minimum: 0
+      maximum: 100000000
+    UpdateAccountLimitsRequest:
+      type: object
+      minProperties: 1
+      properties:
+        daily_limit_cents:
+          $ref: '#/components/schemas/LimitCents'
+        nightly_limit_cents:
+          $ref: '#/components/schemas/LimitCents'
+        single_tx_limit_cents:
+          $ref: '#/components/schemas/LimitCents'
+    AccountLimits:
+      type: object
+      required: [daily_limit_cents, nightly_limit_cents, single_tx_limit_cents, pending]
+      properties:
+        daily_limit_cents:
+          type: integer
+        nightly_limit_cents:
+          type: integer
+        single_tx_limit_cents:
+          type: integer
+        pending:
+          type: object
+          required: [daily_limit_cents, nightly_limit_cents, single_tx_limit_cents, effective_at]
+          properties:
+            daily_limit_cents:
+              type: [integer, 'null']
+            nightly_limit_cents:
+              type: [integer, 'null']
+            single_tx_limit_cents:
+              type: [integer, 'null']
+            effective_at:
+              $ref: '#/components/schemas/Timestamp'
     DatabaseConnectionStatus:
       type: object
       required: [ok, latency_ms]

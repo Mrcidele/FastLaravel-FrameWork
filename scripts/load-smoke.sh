@@ -176,9 +176,9 @@ T_TOTAL=$(wc -l < "$WORK/transfers.out")
 T_201=$(count_status "$WORK/transfers.out" 201)
 T_422=$(count_status "$WORK/transfers.out" 422)
 T_429=$(count_status "$WORK/transfers.out" 429)
-T_422_FUNDS=$(awk '$1 == 422 { print $3 }' "$WORK/transfers.out" | xargs -r grep -l 'Saldo insuficiente' | wc -l)
+T_422_FUNDS=$(awk '$1 == 422 { print $3 }' "$WORK/transfers.out" | xargs -r grep -l -e 'Saldo insuficiente' -e 'Valor acima do limite' | wc -l)
 expect "$((T_201 + T_422 + T_429))" "$T_TOTAL" "transferências 201, 422 ou 429"
-expect "$T_422_FUNDS" "$T_422" "todo 422 é saldo insuficiente (chaves resolvidas)"
+expect "$T_422_FUNDS" "$T_422" "todo 422 é saldo ou limite (chaves resolvidas)"
 [[ "$T_201" -gt 0 ]] && ok "transferências concluídas: $T_201" || ko "nenhuma transferência concluída"
 echo "     201=$T_201 422=$T_422 429=$T_429 p95=$(awk '{ print $2 }' "$WORK/transfers.out" | p95_ms)ms"
 

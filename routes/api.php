@@ -44,6 +44,11 @@ Route::prefix('v1')->group(function (): void {
         ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1,exchange'])
         ->name('api.v1.wallets.exchange');
 
+    // Redução de limite vale na hora; aumento só após 24h.
+    Route::put('/wallet/limits', [WalletController::class, 'updateLimits'])
+        ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:10,1,limits'])
+        ->name('api.v1.wallet.limits.update');
+
     // Prefixo "wallet": sem ele o contador por usuário seria o mesmo das rotas de transferência.
     Route::middleware(['auth:sanctum', 'throttle:60,1,wallet'])->group(function (): void {
         Route::get('/wallet', [WalletController::class, 'show'])->name('api.v1.wallet.show');

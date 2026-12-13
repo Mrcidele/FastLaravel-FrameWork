@@ -16,6 +16,7 @@ use FastLaravel\LedgerSdk\Exceptions\ValidationException;
 use FastLaravel\LedgerSdk\LedgerEdgeClient;
 use FastLaravel\LedgerSdk\Models\EntryType;
 use FastLaravel\LedgerSdk\Models\ExchangeInput;
+use FastLaravel\LedgerSdk\Models\LimitsInput;
 use FastLaravel\LedgerSdk\Models\TransferInput;
 use FastLaravel\LedgerSdk\Models\WithdrawalInput;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -175,6 +176,22 @@ final class LedgerEdgeClientTest extends TestCase
 
         $this->client()->transfer(TransferInput::toUser($this->recipient->user_id, 700, 'x'));
         $this->assertSame(700, $this->client($this->recipient)->getWallet()->balanceCents, 'saldo consolidado com os shards');
+    }
+
+    public function test_update_limits_through_the_real_api(): void
+    {
+        $limits = $this->client()->updateLimits(new LimitsInput(dailyLimitCents: 300_000, singleTxLimitCents: 900_000));
+
+        $this->assertSame(300_000, $limits->dailyLimitCents, 'redução vale na hora');
+        $this->assertSame(200_000, $limits->singleTxLimitCents);
+        $this->assertSame(900_000, $limits->pendingSingleTxLimitCents, 'aumento fica pendente');
+        $this->assertNotNull($limits->effectiveAt);
+        $this->assertNull($limits->pendingDailyLimitCents);
+
+        $request = end($this->sent);
+        $this->assertSame('PUT', $request->method());
+        $this->assertSame('{"daily_limit_cents":300000,"single_tx_limit_cents":900000}', $request->body());
+        $this->assertTrue($request->hasHeader('X-Signature'));
     }
 
     public function test_typed_errors_from_the_real_api(): void

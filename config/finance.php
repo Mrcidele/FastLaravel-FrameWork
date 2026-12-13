@@ -21,6 +21,11 @@ return [
         'engine_path' => env('LEDGER_ENGINE_PATH') ?: base_path('rust/ledger_engine/target/release/libledger_engine.so'),
     ],
 
+    'limits' => [
+        // Fuso das janelas do TransactionPolicyGuardService: dia (00:00) e período noturno (20:00–06:00).
+        'timezone' => env('LIMITS_TIMEZONE', 'America/Sao_Paulo'),
+    ],
+
     'webhooks' => [
         // Destino dos eventos do outbox; sem URL ou segredo nada é enviado (as mensagens ficam pendentes).
         'target_url' => env('WEBHOOK_TARGET_URL'),

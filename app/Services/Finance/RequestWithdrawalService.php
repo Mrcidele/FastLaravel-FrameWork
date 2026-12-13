@@ -28,6 +28,7 @@ final readonly class RequestWithdrawalService
     public function __construct(
         private WalletRepositoryInterface $walletRepository,
         private OutboxWebhookRepositoryInterface $outboxRepository,
+        private TransactionPolicyGuardService $policyGuard,
     ) {}
 
     public function execute(RequestWithdrawalDTO $dto): WithdrawalResultDTO
@@ -50,6 +51,8 @@ final readonly class RequestWithdrawalService
                 if ($existing !== null) {
                     return $existing;
                 }
+
+                $this->policyGuard->assertWithdrawalAllowed($wallet, $dto->destination, $dto->amountCents);
 
                 // Saldo lido com a carteira travada: dois saques simultâneos não gastam o mesmo dinheiro.
                 if ($wallet->balance_cents < $dto->amountCents) {

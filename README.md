@@ -257,6 +257,7 @@ Fluxo de uma transferência (`POST /api/v1/transfers`):
 | `POST /wallets/exchange` | assinatura, `auth:sanctum`, `throttle:20,1,exchange`, `Idempotency-Key` | Câmbio entre carteiras do usuário (`from_currency`, `to_currency`, `amount_cents`, `rate_micros` = taxa × 1.000.000). `converted_cents` = ⌊valor × taxa⌋ em bcmath, sem float. DEBIT + CREDIT com o mesmo `reference_id`; mesma moeda, carteira ausente, saldo insuficiente ou conversão < 1 centavo → 422. Gera `wallet.exchanged`. |
 | `GET /wallet` | `auth:sanctum`, `throttle:60,1,wallet` | `balance_cents` e `currency` da carteira principal do usuário (a do cadastro), somando os shards se houver. |
 | `GET /wallet/entries?type=credit\|debit&cursor=` | `auth:sanctum`, `throttle:60,1,wallet` | Extrato do mais recente para o mais antigo, 25 por página (`meta.next_cursor`). |
+| `PUT /wallet/limits` | assinatura, `auth:sanctum`, `throttle:10,1,limits` | Limites (`daily_limit_cents`, `nightly_limit_cents` 20h–6h, `single_tx_limit_cents`). Redução vale na hora; aumento fica em `pending` por 24h. Transferências e saques acima de um limite → 422; ≥ 3 débitos iguais (valor e destino) em 5 min → 429. |
 | `POST /ops/wallets/{walletId}/shard` | `auth:sanctum`, administrador (`users.is_admin`), `throttle:10,1,ops-shard` | Divide uma hot-wallet em `shards` sub-carteiras (padrão 8, máx. 64; 201 criou, 200 já existiam; 403 sem papel de administrador). Transferências e depósitos para ela passam a creditar um shard sorteado (`random_int`), distribuindo a contenção de linha. |
 | `GET /ops/health` | `auth:sanctum`, `throttle:60,1,ops` | Motor do ledger (`rust_ffi_loaded`, `engine`), versão da chave HMAC ativa, outbox `pending`/`failed` e conexões de escrita/leitura do banco. 503 se degradado (banco inacessível ou chave ativa ausente). |
 | `GET /docs/openapi.yaml` | público fora de produção; `auth:sanctum` em produção | Contrato OpenAPI 3.1 (`docs/openapi.yaml`). |
@@ -294,7 +295,7 @@ como assinado. Uso **só no servidor**: o segredo de assinatura não pode ir par
 | | PHP (`sdk/php/`) | TypeScript (`sdk/typescript/`) |
 |---|---|---|
 | Runtime | PHP ^8.4 (roda em 8.3), `Illuminate\Http\Client\Factory` | Node ≥ 22.18, zero dependências (`fetch` + Web Crypto) |
-| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `createWallet`, `exchangeCurrency`, `shardWallet`, `getOpsHealth` | os mesmos |
+| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `createWallet`, `exchangeCurrency`, `updateLimits`, `shardWallet`, `getOpsHealth` | os mesmos |
 | Escrita | `WriteResult<T>`: `data`, `replayed` (HTTP 200), `idempotencyKey`, `traceId` | idem |
 | Erros | `AuthenticationException` (401), `ConflictException` (409), `ValidationException` (422, `errors`), `RateLimitException` (429, `retryAfter`), `ServiceUnavailableException` (503, `retryAfter`), `TransportException` (rede), `UnexpectedResponseException` | `AuthenticationError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`, `TransportError`, `UnexpectedResponseError`, todos `LedgerEdgeError` |
 | Testes | `php artisan test --filter=Sdk` | `cd sdk/typescript && node --test 'test/*.test.ts'` |
@@ -453,6 +454,7 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `DEPOSIT_WEBHOOK_SECRET` | vazio | Segredo do `X-Signature` do webhook de depósito (só o provedor de pagamentos o conhece). Vazio recusa depósitos com 401. |
 | `WEBHOOK_TARGET_URL` / `WEBHOOK_SIGNING_SECRET` | vazio | Destino e segredo dos webhooks. Sem eles, nada é enviado. |
 | `WEBHOOK_TIMEOUT` | `10` | Timeout, em segundos, da entrega de webhook. |
+| `LIMITS_TIMEZONE` | `America/Sao_Paulo` | Fuso dos limites diário e noturno (20h–6h). |
 | `DB_READ_HOST` | `DB_HOST` | Réplica de leitura do PostgreSQL (`sticky`). |
 | `EDGE_LISTEN` / `EDGE_UPSTREAM` | `127.0.0.1:8080` / `127.0.0.1:8000` | Endereços do gateway. |
 | `EDGE_RATE_BURST` / `EDGE_RATE_PER_SEC` | `100` / `50` (compose) | Token bucket por IP e por credencial. |

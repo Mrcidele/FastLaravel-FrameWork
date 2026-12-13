@@ -170,6 +170,28 @@ test('shardWallet assina { shards } no path da carteira; ids inválidos nem saem
     assert.equal(sent.length, 1);
 });
 
+test('updateLimits assina PUT só com os campos informados; vazio ou negativo nem sai', async () => {
+    const limitsData = {
+        daily_limit_cents: 300000, nightly_limit_cents: 100000, single_tx_limit_cents: 200000,
+        pending: { daily_limit_cents: null, nightly_limit_cents: null, single_tx_limit_cents: 900000, effective_at: '2026-12-14T10:00:00+00:00' },
+    };
+    const { client, sent } = fake(200, { data: limitsData });
+
+    const limits = await client.updateLimits({ daily_limit_cents: 300000, single_tx_limit_cents: 900000 });
+
+    assert.equal(limits.pending.single_tx_limit_cents, 900000);
+    assert.equal(sent[0]?.method, 'PUT');
+    assert.equal(sent[0]?.url, 'http://edge.test/api/v1/wallet/limits');
+    const body = '{"daily_limit_cents":300000,"single_tx_limit_cents":900000}';
+    assert.equal(sent[0]?.body, body);
+    const ts = sent[0]?.headers['X-Timestamp'];
+    const expected = createHmac('sha256', SECRET).update(`${ts}.PUT./api/v1/wallet/limits.${body}`).digest('hex');
+    assert.equal(sent[0]?.headers['X-Signature'], expected);
+    await assert.rejects(client.updateLimits({}), TypeError);
+    await assert.rejects(client.updateLimits({ daily_limit_cents: -1 }), TypeError);
+    assert.equal(sent.length, 1);
+});
+
 test('erros tipados por status', async () => {
     const cases: Array<[number, Record<string, string>, unknown, typeof LedgerEdgeError]> = [
         [401, {}, { message: 'Assinatura inválida.' }, AuthenticationError],

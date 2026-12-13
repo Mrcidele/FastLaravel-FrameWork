@@ -142,7 +142,7 @@ final class OutboxWebhookTest extends TestCase
     public function test_failed_transfer_does_not_write_to_the_outbox(): void
     {
         try {
-            $this->transfer(amountCents: 999_999);
+            $this->transfer(amountCents: 10_001); // saldo de 10_000, dentro dos limites
         } catch (InsufficientFundsException) {
         }
 

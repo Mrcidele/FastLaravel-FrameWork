@@ -7,11 +7,14 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Requests\Finance\CreateWalletRequest;
 use App\Http\Requests\Finance\ExchangeCurrencyRequest;
 use App\Http\Requests\Finance\ListLedgerEntriesRequest;
+use App\Http\Requests\Finance\UpdateAccountLimitsRequest;
+use App\Http\Resources\Finance\AccountLimitsResource;
 use App\Http\Resources\Finance\ExchangeResource;
 use App\Http\Resources\Finance\LedgerEntryResource;
 use App\Http\Resources\Finance\WalletResource;
 use App\Services\Finance\CreateWalletService;
 use App\Services\Finance\ExchangeCurrencyService;
+use App\Services\Finance\UpdateAccountLimitsService;
 use App\Services\Finance\WalletQueryService;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\JsonResponse;
@@ -42,6 +45,11 @@ final readonly class WalletController
         $result = $service->execute($request->toDto());
 
         return ExchangeResource::make($result)->response()->setStatusCode($result->replayed ? 200 : 201);
+    }
+
+    public function updateLimits(UpdateAccountLimitsRequest $request, UpdateAccountLimitsService $service): AccountLimitsResource
+    {
+        return AccountLimitsResource::make($service->execute($request->toDto()));
     }
 
     public function entries(ListLedgerEntriesRequest $request, WalletQueryService $service): AnonymousResourceCollection
