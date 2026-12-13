@@ -36,6 +36,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Exception | `app/Exceptions/<Dominio>/` | Exceções de domínio (`DomainException`) mapeadas para HTTP em `bootstrap/app.php` |
 | Job | `app/Jobs/<Dominio>/` | Jobs de fila que só delegam ao Service (ex.: `ReconcileWalletsJob`, `ShouldBeUnique`) |
 | Command | `app/Console/Commands/<Dominio>/` | Comandos Artisan finos sobre Services; agendamentos em `routes/console.php` |
+| Borda (Rust) | `rust/edge_gateway/` | Reverse proxy std only: rate limit, fast-path de idempotência, Request-ID |
 | Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
 | Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
 
@@ -76,6 +77,17 @@ FFI só funciona no CLI (filas, scheduler, artisan); no FPM roda o fallback. Con
 (`LEDGER_ENGINE_NATIVE`, `LEDGER_ENGINE_PATH`). Os métodos FFI são tipados para o PHPStan em
 `stubs/ffi_ledger_engine.stub`; qualquer função nova no `CDEF` precisa ser declarada lá.
 
+Edge Gateway (`rust/edge_gateway/`, binário std only): reverse proxy na frente do Laravel
+(`EDGE_LISTEN`, padrão `127.0.0.1:8080` → `EDGE_UPSTREAM`, padrão `127.0.0.1:8000`). Antes de acordar
+o PHP aplica: token bucket por IP e por `Authorization` (`EDGE_RATE_BURST`/`EDGE_RATE_PER_SEC` → 429 com
+`Retry-After`), formato UUID v4/v7 do `Idempotency-Key` em `POST /api/v1/transfers` (422) e bloqueio de
+duplicatas em voo por credencial+chave (409). Injeta `X-Request-Id` (UUIDv7, repassado ao upstream) e
+`X-Edge-Latency-Us` em toda resposta; sobrescreve `X-Forwarded-For`/`-Proto` e remove os demais
+`X-Forwarded-*`. Uma requisição por conexão (`Connection: close`); `Transfer-Encoding` no pedido → 501.
+O Laravel continua sendo a fonte da verdade da idempotência. `bootstrap/app.php` confia em proxies só em
+loopback (`trustProxies`), para o `throttle` por IP enxergar o cliente real.
+Build/execução: `cargo build --release` e `rust/edge_gateway/target/release/edge_gateway`.
+
 Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
 configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.
 
@@ -85,7 +97,8 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 ./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/
 ./vendor/bin/pint              # formatação (preset Laravel)
 php artisan test               # suíte completa
-(cd rust/ledger_engine && cargo test --offline && cargo build --release)
+(cd rust/ledger_engine && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
+(cd rust/edge_gateway && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
 ```
 
 ## Instalação offline do PHPStan (Composer com 403 do GitHub)
