@@ -8,7 +8,8 @@ use crate::config::Config;
 use crate::http::{self, ParseError, Request};
 use crate::idempotency::{InFlightGuard, InFlightRegistry, is_uuid_v4_or_v7};
 use crate::metrics::{self, Metrics, UpstreamError};
-use crate::rate_limit::{Decision, RateKey, RateLimiter};
+use crate::rate_limit::{Decision, Limiter, RateKey, RateLimiter, SharedRateLimiter};
+use crate::redis_store::RedisStore;
 use crate::request_id::RequestIdGenerator;
 use crate::tracing::Trace;
 use std::io::{self, Read, Write};
@@ -34,7 +35,7 @@ const STRIPPED_RESPONSE_HEADERS: &[&str] =
 
 struct State {
     config: Config,
-    limiter: RateLimiter,
+    limiter: Limiter,
     inflight: Arc<InFlightRegistry>,
     ids: RequestIdGenerator,
     breaker: Arc<CircuitBreaker>,
@@ -68,7 +69,13 @@ impl State {
     fn new(config: Config) -> Self {
         let inflight_ttl = config.client_timeout + config.upstream_timeout + Duration::from_secs(1);
         Self {
-            limiter: RateLimiter::new(config.rate_burst, config.rate_per_sec, 100_000),
+            limiter: Limiter::new(
+                RateLimiter::new(config.rate_burst, config.rate_per_sec, 100_000),
+                config.redis_url.clone().map(|url| {
+                    let store = RedisStore::new(url, config.redis_timeout, config.redis_retry);
+                    SharedRateLimiter::new(Arc::new(store), config.rate_burst, config.effective_rate_window())
+                }),
+            ),
             inflight: InFlightRegistry::new(config.inflight_capacity, inflight_ttl),
             ids: RequestIdGenerator::default(),
             breaker: CircuitBreaker::new(
@@ -228,16 +235,16 @@ fn ceil_seconds(duration: Duration) -> u64 {
     duration.as_secs_f64().ceil().max(1.0) as u64
 }
 
-/// Decisões da borda, todas em memória e antes de qualquer byte ir para o PHP.
+/// Decisões da borda, antes de qualquer byte ir para o PHP. O rate limit consulta o Redis (uma ida,
+/// timeout curto) quando configurado; todo o resto é em memória.
 fn admit(state: &State, request: &Request, ip: IpAddr) -> Result<Option<InFlightGuard>, Reply> {
     let now = Instant::now();
     let credential = request.header("authorization");
 
-    for key in std::iter::once(RateKey::Ip(ip)).chain(credential.map(RateKey::Credential)) {
-        if let Decision::Limited { retry_after } = state.limiter.check(key, now) {
-            state.metrics.record_rate_limited();
-            return Err(Reply::message(429, "Too Many Attempts.").with_header("Retry-After", ceil_seconds(retry_after).to_string()));
-        }
+    let keys: Vec<RateKey<'_>> = std::iter::once(RateKey::Ip(ip)).chain(credential.map(RateKey::Credential)).collect();
+    if let Decision::Limited { retry_after } = state.limiter.check_all(&keys, now) {
+        state.metrics.record_rate_limited();
+        return Err(Reply::message(429, "Too Many Attempts.").with_header("Retry-After", ceil_seconds(retry_after).to_string()));
     }
 
     if request.method != "POST" || request.normalized_path() != TRANSFERS_PATH {

@@ -136,7 +136,7 @@ docker compose --profile observability up -d
 | Métrica | Tipo | Significado |
 |---|---|---|
 | `edge_requests_total{code}` | counter | Respostas enviadas ao cliente, da borda ou do upstream, por status (sem contar o próprio `/edge/metrics`). |
-| `edge_rate_limited_total` | counter | Requisições recusadas com 429 pelo token bucket. |
+| `edge_rate_limited_total` | counter | Requisições recusadas com 429 pelo rate limit (local ou compartilhado). |
 | `edge_circuit_breaker_state` | gauge | `0` closed, `1` open, `2` half_open. |
 | `edge_upstream_errors_total{kind}` | counter | Falhas do upstream: `connect`, `send`, `timeout`, `invalid_response`, `status_5xx`. |
 
@@ -165,7 +165,7 @@ do container.
 ┌───────────────────────────────────────────────────────────────────────────┐
 │ rust/edge_gateway  (binário std only, :8080: única porta publicada)       │
 │  1. parser HTTP estrito (anti request smuggling; Transfer-Encoding → 501) │
-│  2. token bucket por IP e por Authorization                → 429          │
+│  2. rate limit por IP e por Authorization (local ou Redis) → 429          │
 │  3. Idempotency-Key UUID v4/v7 em POST /api/v1/transfers   → 422          │
 │     duplicata em voo (credencial + chave)                  → 409          │
 │  4. circuit breaker (Closed/Open/Half-Open)                → 503          │
@@ -203,7 +203,7 @@ do container.
 
 Fluxo de uma transferência (`POST /api/v1/transfers`):
 
-1. **Borda (Rust):** a borda valida o HTTP e aplica o token bucket por IP e por token (429). Depois exige
+1. **Borda (Rust):** a borda valida o HTTP e aplica o rate limit por IP e por token (429; compartilhado entre instâncias via Redis com `EDGE_REDIS_URL`). Depois exige
    `Idempotency-Key` UUID v4/v7 (422) e barra a duplicata em voo (409). Por fim consulta o circuit breaker (503 sem tocar
    no PHP). Gera `X-Request-Id`, reescreve o `traceparent` e repassa ao Laravel.
 2. **Laravel:** `TraceContextMiddleware` compartilha o `trace_id` nos logs. `VerifyPayloadSignatureMiddleware` confere
@@ -453,6 +453,9 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `DB_READ_HOST` | `DB_HOST` | Réplica de leitura do PostgreSQL (`sticky`). |
 | `EDGE_LISTEN` / `EDGE_UPSTREAM` | `127.0.0.1:8080` / `127.0.0.1:8000` | Endereços do gateway. |
 | `EDGE_RATE_BURST` / `EDGE_RATE_PER_SEC` | `100` / `50` (compose) | Token bucket por IP e por credencial. |
+| `EDGE_REDIS_URL` | vazio | `redis://[[usuário]:senha@]host[:porta][/db]`: rate limit compartilhado entre instâncias (janela deslizante `edge:rl:{ip}:{janela}`). Vazio ou Redis fora → memória local. |
+| `EDGE_REDIS_TIMEOUT_MS` / `EDGE_REDIS_RETRY_MS` | `50` / `1000` | Timeout de cada operação no Redis e tempo em memória local após uma falha. |
+| `EDGE_RATE_WINDOW_MS` | `burst / rate_per_sec` (mín. 1s) | Janela do rate limit compartilhado. |
 | `EDGE_CB_FAILURE_THRESHOLD` | `5` | Falhas consecutivas que abrem o circuito. |
 | `EDGE_CB_FAILURE_RATE` / `EDGE_CB_MIN_REQUESTS` | `0.5` / `10` | Taxa de falha que abre o circuito, válida a partir do mínimo de requisições na janela. |
 | `EDGE_CB_WINDOW_MS` / `EDGE_CB_OPEN_MS` | `10000` / `15000` | Janela deslizante e tempo com o circuito aberto. |

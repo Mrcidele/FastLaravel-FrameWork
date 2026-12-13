@@ -8,7 +8,7 @@ Visão geral, endpoints e variáveis de ambiente: `README.md`.
 
 ```
 cliente ──► :8080 rust/edge_gateway (std only)            ← única porta publicada
-              rate limit · Idempotency-Key 422/409 · circuit breaker 503 · traceparent/X-Trace-Id
+              rate limit (local ou compartilhado no Redis via RESP2) · Idempotency-Key 422/409 · circuit breaker 503 · traceparent/X-Trace-Id
               X-Request-Id · X-Edge-Latency-Us · GET /edge/metrics (Prometheus, só loopback; 403 fora)
             ──► 127.0.0.1:8000 Laravel 13 (Octane/FrankenPHP → FrankenPHP php-server → artisan serve)
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
@@ -191,7 +191,7 @@ FFI só funciona no CLI (filas, scheduler, artisan); no FPM roda o fallback. Con
 Edge Gateway (`rust/edge_gateway/`, binário std only): reverse proxy na frente do Laravel
 (`EDGE_LISTEN`, padrão `127.0.0.1:8080` → `EDGE_UPSTREAM`, padrão `127.0.0.1:8000`). Antes de acordar
 o PHP aplica: token bucket por IP e por `Authorization` (`EDGE_RATE_BURST`/`EDGE_RATE_PER_SEC` → 429 com
-`Retry-After`), formato UUID v4/v7 do `Idempotency-Key` em `POST /api/v1/transfers` (422) e bloqueio de
+`Retry-After`; compartilhado entre instâncias com `EDGE_REDIS_URL`, abaixo), formato UUID v4/v7 do `Idempotency-Key` em `POST /api/v1/transfers` (422) e bloqueio de
 duplicatas em voo por credencial+chave (409). Injeta `X-Request-Id` (UUIDv7, repassado ao upstream) e
 `X-Edge-Latency-Us` em toda resposta; sobrescreve `X-Forwarded-For`/`-Proto` e remove os demais
 `X-Forwarded-*`. Uma requisição por conexão (`Connection: close`); `Transfer-Encoding` no pedido → 501.
@@ -208,9 +208,23 @@ rate limit e do circuit breaker e nunca chega ao upstream; só responde ao par T
 `::ffff:127.x`, `is_loopback_peer()`; cabeçalhos como `X-Forwarded-For` não contam), os demais recebem 403 JSON; outro
 método de loopback → 405 com `Allow`. Texto Prometheus 0.0.4: `edge_requests_total{code}` (toda resposta enviada ao
 cliente, da borda via `respond()` ou do upstream; o próprio `/edge/metrics` não conta), `edge_rate_limited_total` (429 do
-token bucket), `edge_circuit_breaker_state` (gauge `0` closed, `1` open, `2` half_open, de `CircuitBreaker::state()`) e
+rate limit, local ou compartilhado), `edge_circuit_breaker_state` (gauge `0` closed, `1` open, `2` half_open, de `CircuitBreaker::state()`) e
 `edge_upstream_errors_total{kind}` (`connect`, `send`, `timeout`, `invalid_response`, `status_5xx`: as mesmas falhas que o
 breaker conta). Contadores em memória, zerados a cada reinício do gateway.
+Rate limit distribuído (`src/redis_store.rs` + `SharedRateLimiter`/`Limiter` em `src/rate_limit.rs`): com
+`EDGE_REDIS_URL` (`redis://[[usuário]:senha@]host[:porta][/db]`; `rediss://` recusado; a senha nunca aparece em log/`Debug`)
+o gateway fala RESP2 direto sobre `TcpStream` (cliente próprio: `encode_command`/`parse` incremental com limites de tamanho e
+profundidade, pool de conexões, `AUTH`/`SELECT` no handshake, `incr`/`pexpire`/`get`/`set`), com `EDGE_REDIS_TIMEOUT_MS` (50)
+em conexão, escrita e leitura. Janela deslizante aproximada sobre duas janelas fixas: um pipeline por requisição com
+`INCR edge:rl:{ip}:{janela}` + `PEXPIRE` (2 × janela) + `GET` da janela anterior, para o IP e para a credencial
+(`edge:rl:cred:{fnv1a64 hex}:{janela}`: o token nunca vai ao Redis); estimativa = anterior × fração restante + atual ≤
+`EDGE_RATE_BURST`, toda requisição conta (inclusive as recusadas) e o `Retry-After` vem de `sliding_window()`. Janela =
+`EDGE_RATE_WINDOW_MS` ou `burst / rate_per_sec` (mínimo 1s, `Config::effective_rate_window()`), índice pelo relógio de parede
+(`SystemTime`), então as instâncias precisam de NTP. Fallback: sem `EDGE_REDIS_URL`, ou se o Redis falhar (rede, timeout ou
+protocolo), a requisição usa na hora o token bucket local da instância; o `RedisStore` fica fora por `EDGE_REDIS_RETRY_MS`
+(1000, uma só sonda depois, log uma vez na queda e na volta). Conexão ociosa fechada pelo servidor é trocada por uma nova
+uma vez (timeout não repete). Testes: unitários do codec/URL/janela e `tests/redis.rs` (servidor RESP falso com parser
+próprio: contador compartilhado entre dois gateways, Redis inacessível, queda e volta, Redis travado).
 O Laravel continua sendo a fonte da verdade da idempotência. `bootstrap/app.php` confia em proxies só em
 loopback (`trustProxies`), para o `throttle` por IP enxergar o cliente real.
 Build/execução: `cargo build --release` e `rust/edge_gateway/target/release/edge_gateway`.

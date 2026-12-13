@@ -37,6 +37,7 @@ services:
       WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-}
       EDGE_RATE_BURST: ${EDGE_RATE_BURST:-100}
       EDGE_RATE_PER_SEC: ${EDGE_RATE_PER_SEC:-50}
+      EDGE_REDIS_URL: ${EDGE_REDIS_URL:-} # ex.: redis://redis:6379/1 compartilha o rate limit entre instâncias
     depends_on:
       postgres:
         condition: service_healthy

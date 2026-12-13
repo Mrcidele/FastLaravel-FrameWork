@@ -9,7 +9,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (listen, upstream) = (config.listen, config.upstream);
+    let (listen, upstream, redis) = (config.listen, config.upstream, config.redis_url.clone());
     let gateway = match Gateway::bind(config) {
         Ok(gateway) => gateway,
         Err(error) => {
@@ -18,6 +18,10 @@ fn main() -> ExitCode {
         }
     };
     eprintln!("edge_gateway: escutando em {listen}, upstream {upstream}");
+    match &redis {
+        Some(url) => eprintln!("edge_gateway: rate limit compartilhado via {url} (fallback: memória local)"),
+        None => eprintln!("edge_gateway: rate limit em memória local (EDGE_REDIS_URL não definido)"),
+    }
     match gateway.serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
