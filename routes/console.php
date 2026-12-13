@@ -17,3 +17,6 @@ Schedule::job(new ReconcileWalletsJob)->dailyAt('02:00')->withoutOverlapping()->
 Schedule::command('finance:ensure-ledger-partitions')->monthlyOn(1, '03:00')->withoutOverlapping()->onOneServer();
 
 Schedule::command('finance:process-outbox')->everyMinute()->withoutOverlapping()->onOneServer();
+
+// FOR UPDATE SKIP LOCKED: uma execução atrasada em paralelo pula as linhas já reivindicadas.
+Schedule::command('finance:process-scheduled')->everyMinute()->withoutOverlapping()->onOneServer();

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\DepositWebhookController;
 use App\Http\Controllers\Api\V1\OpsController;
+use App\Http\Controllers\Api\V1\ScheduledTransferController;
 use App\Http\Controllers\Api\V1\TransferController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\WalletController;
@@ -20,6 +21,20 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/transfers', [TransferController::class, 'store'])
         ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:30,1'])
         ->name('api.v1.transfers.store');
+
+    // Agendadas: executadas por finance:process-scheduled; o prefixo "scheduled" separa o contador por usuário.
+    Route::post('/transfers/scheduled', [ScheduledTransferController::class, 'store'])
+        ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1,scheduled'])
+        ->name('api.v1.transfers.scheduled.store');
+
+    Route::get('/transfers/scheduled', [ScheduledTransferController::class, 'index'])
+        ->middleware(['auth:sanctum', 'throttle:60,1,scheduled-list'])
+        ->name('api.v1.transfers.scheduled.index');
+
+    Route::delete('/transfers/scheduled/{scheduleId}', [ScheduledTransferController::class, 'destroy'])
+        ->whereUuid('scheduleId')
+        ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1,scheduled'])
+        ->name('api.v1.transfers.scheduled.destroy');
 
     Route::post('/transfers/{referenceId}/refund', [TransferController::class, 'refund'])
         ->whereUuid('referenceId')

@@ -192,6 +192,40 @@ test('updateLimits assina PUT só com os campos informados; vazio ou negativo ne
     assert.equal(sent.length, 1);
 });
 
+test('agendamentos: POST e DELETE assinados, listagem sem assinatura', async () => {
+    const scheduleData = {
+        id: '0193b6f2-7c1a-7d3e-9f00-1a2b3c4d5e6f', to_user_id: 2, amount_cents: 1500, currency: 'BRL', recurrence: 'weekly',
+        next_run_at: '2027-01-15T12:00:00+00:00', status: 'scheduled', last_error: null, created_at: '2026-12-13T10:00:00+00:00',
+    };
+    const { client, sent } = fake(201, { data: scheduleData });
+
+    const schedule = await client.scheduleTransfer({
+        to_user_id: 2, amount_cents: 1500, recurrence: 'weekly', next_run_at: new Date('2027-01-15T09:00:00.250-03:00'),
+    });
+    assert.equal(schedule.status, 'scheduled');
+    const body = '{"to_user_id":2,"amount_cents":1500,"recurrence":"weekly","next_run_at":"2027-01-15T12:00:00Z"}';
+    assert.equal(sent[0]?.body, body);
+    const ts = sent[0]?.headers['X-Timestamp'];
+    assert.equal(sent[0]?.headers['X-Signature'], createHmac('sha256', SECRET).update(`${ts}.POST./api/v1/transfers/scheduled.${body}`).digest('hex'));
+
+    await client.cancelScheduledTransfer(scheduleData.id);
+    assert.equal(sent[1]?.method, 'DELETE');
+    assert.equal(sent[1]?.url, `http://edge.test/api/v1/transfers/scheduled/${scheduleData.id}`);
+    assert.equal(sent[1]?.body, '{}');
+    const ts2 = sent[1]?.headers['X-Timestamp'];
+    assert.equal(sent[1]?.headers['X-Signature'], createHmac('sha256', SECRET).update(`${ts2}.DELETE./api/v1/transfers/scheduled/${scheduleData.id}.{}`).digest('hex'));
+
+    await assert.rejects(client.cancelScheduledTransfer('nao-uuid'), TypeError);
+    await assert.rejects(client.scheduleTransfer({ to_user_id: 2, amount_cents: 1, recurrence: 'daily' as 'once', next_run_at: new Date() }), TypeError);
+    assert.equal(sent.length, 2);
+
+    const list = fake(200, { data: [scheduleData], meta: { per_page: 25, next_cursor: null } });
+    const page = await list.client.listScheduledTransfers({ cursor: 'abc' });
+    assert.equal(page.data[0]?.id, scheduleData.id);
+    assert.equal(list.sent[0]?.url, 'http://edge.test/api/v1/transfers/scheduled?cursor=abc');
+    assert.equal(list.sent[0]?.headers['X-Signature'], undefined);
+});
+
 test('erros tipados por status', async () => {
     const cases: Array<[number, Record<string, string>, unknown, typeof LedgerEdgeError]> = [
         [401, {}, { message: 'Assinatura inválida.' }, AuthenticationError],

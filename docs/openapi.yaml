@@ -321,6 +321,117 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/transfers/scheduled:
+    post:
+      tags: [Transfers]
+      operationId: createScheduledTransfer
+      summary: Agenda uma transferência única, semanal ou mensal
+      description: |
+        Grava o agendamento entre as carteiras principais (saldo, limites e velocity só são verificados na
+        execução). `finance:process-scheduled` (a cada minuto) executa os vencidos com `TransferFundsService` e
+        Idempotency-Key UUIDv5 de `"{id}:{next_run_at Unix}"`; `once` vira `completed`, `weekly`/`monthly` avançam
+        `next_run_at`. Recusa de negócio na execução consome a ocorrência e fica em `last_error` (`once` → `cancelled`).
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScheduledTransferRequest'
+      responses:
+        '201':
+          description: Agendamento criado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ScheduledTransfer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    get:
+      tags: [Transfers]
+      operationId: listScheduledTransfers
+      summary: Agendamentos do usuário, paginados por cursor
+      description: Do mais novo para o mais antigo, 25 por página. Só os do usuário autenticado.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: cursor
+          in: query
+          required: false
+          description: Valor de `meta.next_cursor` da página anterior. Cursor forjado → 422.
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '200':
+          description: Página de agendamentos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledTransferPage'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/transfers/scheduled/{scheduleId}:
+    delete:
+      tags: [Transfers]
+      operationId: cancelScheduledTransfer
+      summary: Cancela um agendamento (somente o dono)
+      description: |
+        Assinado sobre o corpo enviado (o SDK envia `{}`). Já cancelado → 200 inalterado; concluído → 409;
+        de outro usuário → 403.
+      security:
+        - sanctum: []
+      parameters:
+        - name: scheduleId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      responses:
+        '200':
+          description: Agendamento cancelado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ScheduledTransfer'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /api/v1/transfers/{referenceId}/refund:
     post:
       tags: [Transfers]
@@ -986,6 +1097,74 @@ components:
         refunded_at:
           $ref: '#/components/schemas/Timestamp'
 
+    CreateScheduledTransferRequest:
+      type: object
+      required: [to_user_id, amount_cents, recurrence, next_run_at]
+      properties:
+        to_user_id:
+          type: integer
+        amount_cents:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+        recurrence:
+          $ref: '#/components/schemas/TransferRecurrence'
+        next_run_at:
+          type: string
+          format: date-time
+          maxLength: 40
+          description: Primeira execução; deve estar no futuro.
+    TransferRecurrence:
+      type: string
+      enum: [once, weekly, monthly]
+    ScheduledTransfer:
+      type: object
+      required: [id, to_user_id, amount_cents, currency, recurrence, next_run_at, status, last_error, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        to_user_id:
+          type: [integer, 'null']
+        amount_cents:
+          type: integer
+        currency:
+          $ref: '#/components/schemas/Currency'
+        recurrence:
+          $ref: '#/components/schemas/TransferRecurrence'
+        next_run_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [scheduled, completed, cancelled]
+        last_error:
+          type: [string, 'null']
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    ScheduledTransferPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduledTransfer'
+        links:
+          type: object
+        meta:
+          type: object
+          required: [per_page, next_cursor]
+          properties:
+            path:
+              type: string
+            per_page:
+              type: integer
+              const: 25
+            next_cursor:
+              type: [string, 'null']
+            prev_cursor:
+              type: [string, 'null']
     DepositRequest:
       type: object
       required: [external_transaction_id, user_id, amount_cents, currency]

@@ -17,6 +17,7 @@ use FastLaravel\LedgerSdk\LedgerEdgeClient;
 use FastLaravel\LedgerSdk\Models\EntryType;
 use FastLaravel\LedgerSdk\Models\ExchangeInput;
 use FastLaravel\LedgerSdk\Models\LimitsInput;
+use FastLaravel\LedgerSdk\Models\ScheduledTransferInput;
 use FastLaravel\LedgerSdk\Models\TransferInput;
 use FastLaravel\LedgerSdk\Models\WithdrawalInput;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -191,6 +192,35 @@ final class LedgerEdgeClientTest extends TestCase
         $request = end($this->sent);
         $this->assertSame('PUT', $request->method());
         $this->assertSame('{"daily_limit_cents":300000,"single_tx_limit_cents":900000}', $request->body());
+        $this->assertTrue($request->hasHeader('X-Signature'));
+    }
+
+    public function test_scheduled_transfers_through_the_real_api(): void
+    {
+        $client = $this->client();
+        $runAt = new \DateTimeImmutable('+1 day', new \DateTimeZone('America/Sao_Paulo'));
+
+        $schedule = $client->scheduleTransfer(new ScheduledTransferInput($this->recipient->user_id, 1_500, 'monthly', $runAt));
+        $this->assertSame('scheduled', $schedule->status);
+        $this->assertSame($this->recipient->user_id, $schedule->toUserId);
+        $this->assertSame(
+            '{"to_user_id":'.$this->recipient->user_id.',"amount_cents":1500,"recurrence":"monthly","next_run_at":"'
+            .$runAt->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z').'"}',
+            end($this->sent)->body(),
+        );
+
+        $page = $client->listScheduledTransfers();
+        $this->assertSame([$schedule->id], array_map(static fn ($s): string => $s->id, $page->schedules));
+        $this->assertNull($page->nextCursor);
+
+        $e = $this->catch(fn () => $this->client($this->recipient)->cancelScheduledTransfer($schedule->id));
+        $this->assertSame(LedgerEdgeException::class, $e::class);
+        $this->assertSame(403, $e->status);
+
+        $cancelled = $client->cancelScheduledTransfer($schedule->id);
+        $this->assertSame('cancelled', $cancelled->status);
+        $request = end($this->sent);
+        $this->assertSame(['DELETE', '{}'], [$request->method(), $request->body()]);
         $this->assertTrue($request->hasHeader('X-Signature'));
     }
 

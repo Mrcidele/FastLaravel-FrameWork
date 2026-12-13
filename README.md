@@ -250,6 +250,9 @@ Fluxo de uma transferência (`POST /api/v1/transfers`):
 |---|---|---|
 | `POST /users` | `throttle:10,1` | Cadastro (`name`, `email`, `password`, `password_confirmation`, `phone?`). A carteira BRL é criada pela fila. |
 | `POST /transfers` | assinatura, `auth:sanctum`, `throttle:30,1`, `Idempotency-Key` | Transferência (`to_user_id` ou `to_key`, `amount_cents`, `description`). `to_key` é e-mail ou telefone do destinatário (normalizado; a resposta mostra a chave, não o id). Chave inexistente, ambígua ou sem carteira → 422 genérico. Responde 201; uma repetição devolve 200. |
+| `POST /transfers/scheduled` | assinatura, `auth:sanctum`, `throttle:20,1,scheduled` | Agenda (`to_user_id`, `amount_cents`, `recurrence` `once`/`weekly`/`monthly`, `next_run_at` futuro). 201. Saldo e limites são verificados na execução (`finance:process-scheduled`). |
+| `GET /transfers/scheduled?cursor=` | `auth:sanctum`, `throttle:60,1,scheduled-list` | Agendamentos do usuário, 25 por página (`meta.next_cursor`). |
+| `DELETE /transfers/scheduled/{id}` | assinatura, `auth:sanctum`, `throttle:20,1,scheduled` | Cancela (só o dono; outro usuário → 403, concluído → 409). |
 | `POST /transfers/{referenceId}/refund` | assinatura, `auth:sanctum`, `throttle:20,1`, `Idempotency-Key` | Estorno pelo remetente (409 se o status não permitir). |
 | `POST /webhooks/deposits` | assinatura com `DEPOSIT_WEBHOOK_SECRET` | Cash-in do provedor (`external_transaction_id`, `user_id`, `amount_cents`, `currency`), creditado na carteira dessa moeda (sem ela → 422). Idempotente por `external_transaction_id`: repetição devolve 200, mesmo id com outros dados 409. Gera `deposit.completed`. |
 | `POST /withdrawals` | assinatura, `auth:sanctum`, `throttle:20,1,withdrawal`, `Idempotency-Key` | Saque (`amount_cents`, `destination`). Debita na hora (bloqueio preventivo), 422 sem saldo. Gera `withdrawal.requested`. |
@@ -295,7 +298,7 @@ como assinado. Uso **só no servidor**: o segredo de assinatura não pode ir par
 | | PHP (`sdk/php/`) | TypeScript (`sdk/typescript/`) |
 |---|---|---|
 | Runtime | PHP ^8.4 (roda em 8.3), `Illuminate\Http\Client\Factory` | Node ≥ 22.18, zero dependências (`fetch` + Web Crypto) |
-| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `createWallet`, `exchangeCurrency`, `updateLimits`, `shardWallet`, `getOpsHealth` | os mesmos |
+| Métodos | `getWallet`, `listEntries`, `transfer`, `refundTransfer`, `requestWithdrawal`, `createWallet`, `exchangeCurrency`, `updateLimits`, `scheduleTransfer`, `listScheduledTransfers`, `cancelScheduledTransfer`, `shardWallet`, `getOpsHealth` | os mesmos |
 | Escrita | `WriteResult<T>`: `data`, `replayed` (HTTP 200), `idempotencyKey`, `traceId` | idem |
 | Erros | `AuthenticationException` (401), `ConflictException` (409), `ValidationException` (422, `errors`), `RateLimitException` (429, `retryAfter`), `ServiceUnavailableException` (503, `retryAfter`), `TransportException` (rede), `UnexpectedResponseException` | `AuthenticationError`, `ConflictError`, `ValidationError`, `RateLimitError`, `ServiceUnavailableError`, `TransportError`, `UnexpectedResponseError`, todos `LedgerEdgeError` |
 | Testes | `php artisan test --filter=Sdk` | `cd sdk/typescript && node --test 'test/*.test.ts'` |
@@ -438,6 +441,7 @@ falha, com um relatório numérico no fim:
 |---|---|---|
 | `finance:reconcile-wallets [--sync]` | diário, 02:00 | Compara saldo e ledger e reverifica a cadeia HMAC. |
 | `finance:process-outbox [--limit=100]` | a cada minuto | Enfileira os webhooks pendentes vencidos. |
+| `finance:process-scheduled [--batch=50]` | a cada minuto | Executa as transferências agendadas vencidas (`FOR UPDATE SKIP LOCKED` no PostgreSQL, Idempotency-Key UUIDv5 por ocorrência). |
 | `finance:ensure-ledger-partitions [--months=2]` | mensal, dia 1, 03:00 | Cria as partições do mês atual e dos próximos. No SQLite não faz nada. |
 
 ## Variáveis de ambiente

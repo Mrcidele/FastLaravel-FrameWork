@@ -21,6 +21,9 @@ use FastLaravel\LedgerSdk\Models\LedgerEntryPage;
 use FastLaravel\LedgerSdk\Models\LimitsInput;
 use FastLaravel\LedgerSdk\Models\OpsHealth;
 use FastLaravel\LedgerSdk\Models\Refund;
+use FastLaravel\LedgerSdk\Models\ScheduledTransfer;
+use FastLaravel\LedgerSdk\Models\ScheduledTransferInput;
+use FastLaravel\LedgerSdk\Models\ScheduledTransferPage;
 use FastLaravel\LedgerSdk\Models\Transfer;
 use FastLaravel\LedgerSdk\Models\TransferInput;
 use FastLaravel\LedgerSdk\Models\Wallet;
@@ -101,6 +104,36 @@ final readonly class LedgerEdgeClient
         $response = $this->send('POST', "/api/v1/transfers/{$referenceId}/refund", [], $key, $traceparent);
 
         return new WriteResult(Refund::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
+    }
+
+    /**
+     * Agenda uma transferência (201). Saldo e limites só são verificados quando o agendamento vence.
+     */
+    public function scheduleTransfer(ScheduledTransferInput $input, ?string $traceparent = null): ScheduledTransfer
+    {
+        $response = $this->send('POST', '/api/v1/transfers/scheduled', $input->toPayload(), self::uuidV4(), $traceparent);
+
+        return ScheduledTransfer::fromArray($this->data($response));
+    }
+
+    public function listScheduledTransfers(?string $cursor = null, ?string $traceparent = null): ScheduledTransferPage
+    {
+        $path = '/api/v1/transfers/scheduled'.($cursor === null ? '' : '?'.http_build_query(['cursor' => $cursor]));
+
+        return ScheduledTransferPage::fromArray($this->body($this->send('GET', $path, null, null, $traceparent)));
+    }
+
+    /**
+     * DELETE assinado sobre "{}". Já cancelado volta inalterado; concluído → ConflictException.
+     */
+    public function cancelScheduledTransfer(string $scheduleId, ?string $traceparent = null): ScheduledTransfer
+    {
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $scheduleId) !== 1) {
+            throw new InvalidArgumentException('scheduleId deve ser um UUID.');
+        }
+        $response = $this->send('DELETE', "/api/v1/transfers/scheduled/{$scheduleId}", [], self::uuidV4(), $traceparent);
+
+        return ScheduledTransfer::fromArray($this->data($response));
     }
 
     /**

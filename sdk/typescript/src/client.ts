@@ -111,6 +111,33 @@ export interface WalletShards {
     shards: Array<{ wallet_id: number; shard_index: number; balance_cents: number }>;
 }
 
+export type TransferRecurrence = 'once' | 'weekly' | 'monthly';
+
+export interface ScheduledTransferInput {
+    to_user_id: number;
+    amount_cents: number;
+    recurrence: TransferRecurrence;
+    /** Primeira execução, no futuro (enviada em UTC, ISO 8601). */
+    next_run_at: Date;
+}
+
+export interface ScheduledTransfer {
+    id: string;
+    to_user_id: number | null;
+    amount_cents: number;
+    currency: string;
+    recurrence: TransferRecurrence;
+    next_run_at: string;
+    status: 'scheduled' | 'completed' | 'cancelled';
+    last_error: string | null;
+    created_at: string | null;
+}
+
+export interface ScheduledTransferPage {
+    data: ScheduledTransfer[];
+    meta: { per_page: number; next_cursor: string | null; prev_cursor?: string | null; path?: string };
+}
+
 /** Campo ausente = limite não alterado. Redução vale na hora; aumento só após 24h. */
 export interface LimitsInput {
     daily_limit_cents?: number;
@@ -322,6 +349,43 @@ export class LedgerEdgeClient {
         return this.#write<Refund>(`/api/v1/transfers/${referenceId}/refund`, {}, options);
     }
 
+    /** Agenda uma transferência (201). Saldo e limites só são verificados quando o agendamento vence. */
+    async scheduleTransfer(input: ScheduledTransferInput, options: CallOptions = {}): Promise<ScheduledTransfer> {
+        if (!Number.isSafeInteger(input.to_user_id) || input.to_user_id < 1 || !Number.isSafeInteger(input.amount_cents) || input.amount_cents < 1) {
+            throw new TypeError('to_user_id e amount_cents devem ser inteiros >= 1.');
+        }
+        if (!['once', 'weekly', 'monthly'].includes(input.recurrence) || Number.isNaN(input.next_run_at.getTime())) {
+            throw new TypeError('recurrence deve ser once, weekly ou monthly e next_run_at uma data válida.');
+        }
+        const payload: JsonBody = {
+            to_user_id: input.to_user_id,
+            amount_cents: input.amount_cents,
+            recurrence: input.recurrence,
+            next_run_at: input.next_run_at.toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        };
+
+        return data<ScheduledTransfer>(await this.#send('POST', '/api/v1/transfers/scheduled', payload, uuidV4(), options));
+    }
+
+    async listScheduledTransfers(params: { cursor?: string } = {}, options: CallOptions = {}): Promise<ScheduledTransferPage> {
+        const suffix = params.cursor === undefined ? '' : `?${new URLSearchParams({ cursor: params.cursor }).toString()}`;
+        const { body } = await this.#send('GET', `/api/v1/transfers/scheduled${suffix}`, null, null, options);
+        if (!Array.isArray(body['data']) || typeof body['meta'] !== 'object' || body['meta'] === null) {
+            throw new UnexpectedResponseError('Agendamentos sem "data"/"meta".', { status: 0 });
+        }
+
+        return body as unknown as ScheduledTransferPage;
+    }
+
+    /** DELETE assinado sobre "{}". Já cancelado volta inalterado; concluído → ConflictError. */
+    async cancelScheduledTransfer(scheduleId: string, options: CallOptions = {}): Promise<ScheduledTransfer> {
+        if (!UUID.test(scheduleId)) {
+            throw new TypeError('scheduleId deve ser um UUID.');
+        }
+
+        return data<ScheduledTransfer>(await this.#send('DELETE', `/api/v1/transfers/scheduled/${scheduleId}`, {}, uuidV4(), options));
+    }
+
     async requestWithdrawal(input: WithdrawalInput, options: WriteOptions = {}): Promise<WriteResult<Withdrawal>> {
         return this.#write<Withdrawal>('/api/v1/withdrawals', { amount_cents: input.amount_cents, destination: input.destination }, options);
     }
@@ -384,7 +448,7 @@ export class LedgerEdgeClient {
     }
 
     async #send(
-        method: 'GET' | 'POST' | 'PUT',
+        method: 'GET' | 'POST' | 'PUT' | 'DELETE',
         pathAndQuery: string,
         payload: JsonBody | null,
         idempotencyKey: string | null,

@@ -14,7 +14,7 @@ cliente ──► :8080 rust/edge_gateway (std only)            ← única porta
                   FormRequest → DTO → Service → Repository (Eloquent) → Resource
                   RustLedgerBridge ──FFI──► rust/ledger_engine (HMAC-SHA256 encadeado; fallback PHP)
             ──► PostgreSQL 16 (ledger imutável e particionado por mês; leituras em DB_READ_HOST)   Redis 7 (filas, cache, locks atômicos)
-            queue:work ×2 (carteiras, notificações, webhooks) · schedule:work (reconciliação 02:00, outbox 1 min, partições mensal)
+            queue:work ×2 (carteiras, notificações, webhooks) · schedule:work (reconciliação 02:00, outbox 1 min, agendadas 1 min, partições mensal)
 ```
 
 Desenvolvimento: `make dev` (SQLite + `artisan serve`). Produção: `docker compose up -d` (imagem do
@@ -97,7 +97,29 @@ só no formato; a própria chave (e-mail/telefone do usuário) → 422 de valida
 via `UserRepositoryInterface::findByKey()` (telefone compartilhado é ambíguo → null; índice em `users.phone`);
 chave inexistente, ambígua ou sem carteira → `InvalidRecipientKeyException` (422, mensagem única, sem
 enumeração). A resposta traz `to_key` no lugar de `to_user_id`.
-Ordem global de locks: `transfers` (quando houver) → `wallets` por (`user_id`, `id`) crescente (o câmbio trava só
+Transferências agendadas (`scheduled_transfers`: `id` UUIDv7, `user_id`, `from_wallet_id`/`to_wallet_id` (carteiras
+principais na criação), `amount_cents`, `currency`, `recurrence` (`TransferRecurrence`: `once`, `weekly`, `monthly`),
+`next_run_at`, `status` (`ScheduledTransferStatus`: `scheduled` → `completed`|`cancelled`, `canTransitionTo()`),
+`last_error`; índices `next_run_at`, `(status, next_run_at)` e `(user_id, id)`). `POST /api/v1/transfers/scheduled`
+(assinatura + `auth:sanctum` + `throttle:20,1,scheduled`; `CreateScheduledTransferRequest` (`to_user_id` ≠ próprio,
+`amount_cents` 1–100000000, `recurrence`, `next_run_at` no futuro) → `CreateScheduledTransferDTO` (UTC, segundos inteiros)
+→ `CreateScheduledTransferService` → `ScheduledTransferResource`, 201; sem carteira → 422; saldo e limites só na execução;
+sem `Idempotency-Key`), `GET /api/v1/transfers/scheduled?cursor=` (`auth:sanctum` + `throttle:60,1,scheduled-list`; só os do
+usuário, `id desc`, 25 por página; cursor sem `id` UUID → 422) e `DELETE /api/v1/transfers/scheduled/{scheduleId}`
+(assinatura sobre o corpo enviado + `auth:sanctum` + `throttle:20,1,scheduled`; `CancelScheduledTransferService` trava a
+linha, inexistente → 404, `ScheduledTransferPolicy::cancel()` (dono) senão 403, já cancelado → 200 inalterado,
+concluído → 409). `finance:process-scheduled [--batch=50]` (a cada minuto, `ProcessScheduledTransfersCommand` →
+`ProcessScheduledTransfersService::processDue()`): candidatos vencidos (`status = scheduled AND next_run_at <= now`, sem
+lock) em lotes de 50 por keyset `(next_run_at, id)`; cada um é reivindicado na própria `DB::transaction()` por
+`lockDue()` (`FOR UPDATE SKIP LOCKED` no PostgreSQL, `lockForUpdate()` nos demais; travado por outro processador → pulado),
+para nenhuma transação segurar locks de carteira de vários agendamentos. Executa o `TransferFundsService` (savepoint)
+com descrição `Transferência agendada` e Idempotency-Key UUIDv5 (namespace fixo) de `"{id}:{next_run_at Unix}"`: rodar
+de novo a mesma ocorrência devolve a transferência original. `once` → `completed`; `weekly`/`monthly` avançam
+`next_run_at` (`addWeek`/`addMonthNoOverflow`, até passar de agora: ocorrências perdidas não são repetidas) na mesma
+transação. Recusa de negócio (`DomainException`/`InvalidArgumentException`: saldo, limite, velocity...) consome a
+ocorrência e grava `last_error` (`once` → `cancelled`); falha de infraestrutura desfaz tudo, loga `error`, grava
+`last_error` genérico e a ocorrência volta no próximo ciclo com a mesma chave.
+Ordem global de locks: `scheduled_transfers` (processador agendado) → `transfers` (quando houver) → `wallets` por (`user_id`, `id`) crescente (o câmbio trava só
 carteiras de um usuário, por `id`; a transferência trava a principal do remetente e o destino de crédito do destinatário
 numa única query `lockInOrder()`).
 Sharding de hot-wallets (migration `add_shards_to_wallets_table`): `wallets.parent_wallet_id` (FK nullable para `wallets`,
@@ -339,8 +361,10 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
   - `LedgerEdgeClient` é `final readonly` sobre `Illuminate\Http\Client\Factory`, sem seguir redirects, com timeout.
   - Métodos: `getWallet()`, `listEntries(?EntryType, ?cursor)`, `transfer(TransferInput::toUser()|toKey())`,
     `refundTransfer()`, `requestWithdrawal(WithdrawalInput)`, `createWallet(currency)`,
-    `exchangeCurrency(ExchangeInput)`, `updateLimits(LimitsInput)` (devolve `AccountLimits`), `shardWallet(walletId, shards)`
-    (token de administrador) e `getOpsHealth()`. As escritas devolvem
+    `exchangeCurrency(ExchangeInput)`, `updateLimits(LimitsInput)` (devolve `AccountLimits`),
+    `scheduleTransfer(ScheduledTransferInput)`, `listScheduledTransfers(?cursor)`, `cancelScheduledTransfer(id)` (DELETE assinado
+    sobre `{}`; os três devolvem o modelo, sem `WriteResult`), `shardWallet(walletId, shards)` (token de administrador) e
+    `getOpsHealth()`. As escritas devolvem
     `WriteResult<T>` (`data`, `replayed`, `idempotencyKey`, `traceId`).
   - Modelos `final readonly` com `fromArray()` validado por `Models\Json`: campo fora do contrato →
     `UnexpectedResponseException`.
