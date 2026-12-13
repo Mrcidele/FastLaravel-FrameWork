@@ -91,8 +91,8 @@ Assinatura de payload: `VerifyPayloadSignatureMiddleware` em `POST /api/v1/trans
 hex de `hash_hmac('sha256', "{timestamp}.{MÉTODO}.{path}.{corpo bruto}", config('finance.api_signing_secret'))`,
 com `path` = `getPathInfo()` sem query string (ex.: `/api/v1/transfers`). Comparação com `hash_equals()`;
 ausente, expirada, inválida ou `API_SIGNING_SECRET` vazio → 401 com a mesma mensagem. Dentro da janela de 60s
-a repetição exata é contida pela `Idempotency-Key`. Nos testes use `Tests\Concerns\SignsApiRequests`
-(`signedPostJson()`); o segredo de teste está no `phpunit.xml`.
+a repetição exata é contida pela `Idempotency-Key`. Nos testes use `Tests\Concerns\InteractsWithSignedApi`
+(`postSigned()`); o segredo de teste está no `phpunit.xml`.
 
 Consulta (`WalletController`, `auth:sanctum` + `throttle:60,1,wallet`; o prefixo separa o contador por usuário
 do das transferências): `GET /api/v1/wallet` → `WalletResource` (`balance_cents`, `currency`) e
@@ -165,6 +165,23 @@ Build/execução: `cargo build --release` e `rust/edge_gateway/target/release/ed
 Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
 configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.
 
+## Developer Experience
+
+- **Scaffold:** `php artisan make:domain-feature Order/CreateOrder` (`app/Console/Commands/Dev/`, stubs em
+  `stubs/domain-feature/`) gera `Http/Requests/Order/CreateOrderRequest` (`authorize`, `prepareForValidation`,
+  `rules` com `max:`, `toDto`), `DTOs/Order/CreateOrderDTO` (`final readonly`, `fromRequest` via `validated()`),
+  `Services/Order/CreateOrderService` (`final readonly`, `DB::transaction`), `Http/Resources/Order/OrderResource`
+  e `tests/Feature/Order/CreateOrderTest`, todos com `strict_types`, prontos para Pint e PHPStan nível 8.
+  Arquivo existente é mantido (o Resource do domínio é compartilhado entre ações); `--force` sobrescreve.
+  Depois: campos reais, repositório pela interface + binding, Policy, rota e Controller. Mude o padrão nos stubs.
+- **Testes de rotas assinadas:** `Tests\Concerns\InteractsWithSignedApi`. `postSigned($uri, $data)` gera
+  `Idempotency-Key` (UUIDv7, um passado em `$headers` prevalece), `X-Timestamp` e `X-Signature`;
+  `signedPostJson()` só assina (para testar a validação da `Idempotency-Key`).
+- **Teste manual:** `php artisan dev:signed-curl POST /api/v1/transfers '{"to_user_id":2,...}' --token=...`
+  imprime um `curl` para o gateway (`--url`, padrão `http://127.0.0.1:8080`) com `X-Timestamp`, `X-Signature` e
+  `Idempotency-Key`; o corpo é enviado exatamente como assinado e a query string fica fora da assinatura.
+  Expira em 60s; recusado em produção ou sem `API_SIGNING_SECRET`.
+
 ## Validação obrigatória
 
 ```sh
@@ -186,6 +203,8 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | `make dev` | `scripts/dev.sh`: Laravel em `LARAVEL_UPSTREAM` (padrão `127.0.0.1:8000`; Octane se instalado, senão `artisan serve`), `queue:work` e o gateway em `EDGE_LISTEN` (padrão `127.0.0.1:8080`). Ctrl+C ou a queda de qualquer processo encerra todos |
 | `make reconcile` | `php artisan finance:reconcile-wallets --sync` (saldos + cadeia HMAC; exit 1 se divergir) |
 | `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |
+| `make feature name=Dominio/Acao` | `php artisan make:domain-feature`: gera a feature nas camadas do projeto (abaixo) |
+| `make signed-curl method=POST path=/api/v1/... [payload='{...}'] [token=...]` | `php artisan dev:signed-curl`: imprime curl assinado |
 
 `docker/supervisord.conf` (caminhos em `/var/www/html`, usuário `www-data`): `laravel-octane`
 (`docker/start-http.sh` em `127.0.0.1:8000`: Octane/FrankenPHP se `laravel/octane` estiver instalado,

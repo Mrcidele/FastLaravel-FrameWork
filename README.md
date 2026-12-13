@@ -124,6 +124,8 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `make dev` | Laravel, `queue:work` e gateway locais (SQLite). Ctrl+C encerra todos. |
 | `make reconcile` | `finance:reconcile-wallets --sync`: saldos e cadeia HMAC (exit 1 se divergir). |
 | `make prod-up` | Compila, gera caches e sobe o `docker/supervisord.conf`. |
+| `make feature name=Order/CreateOrder` | Gera Request, DTO, Service, Resource e teste da feature (`make:domain-feature`). |
+| `make signed-curl method=POST path=/api/v1/transfers payload='{...}' token=...` | Imprime um `curl` assinado, válido por 60s (`dev:signed-curl`). |
 
 | Artisan | Agenda | O que faz |
 |---|---|---|

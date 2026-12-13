@@ -6,13 +6,27 @@ namespace Tests\Concerns;
 
 use App\Http\Middleware\VerifyPayloadSignatureMiddleware;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
 
-trait SignsApiRequests
+trait InteractsWithSignedApi
 {
     /**
-     * postJson com X-Timestamp/X-Signature válidos para o corpo que o postJson vai enviar.
+     * Requisição de escrita completa em 1 linha: Idempotency-Key (UUID) gerada, X-Timestamp e X-Signature válidos.
+     * Um Idempotency-Key passado em $headers prevalece (útil para testar repetição).
+     *
+     * @param  array<mixed>  $data
+     * @param  array<string, string>  $headers
+     * @return TestResponse<Response>
+     */
+    protected function postSigned(string $uri, array $data = [], array $headers = []): TestResponse
+    {
+        return $this->signedPostJson($uri, $data, $headers + ['Idempotency-Key' => (string) Str::uuid7()]);
+    }
+
+    /**
+     * Só assina: não acrescenta Idempotency-Key (para testar a validação dela).
      *
      * @param  array<mixed>  $data
      * @param  array<string, string>  $headers

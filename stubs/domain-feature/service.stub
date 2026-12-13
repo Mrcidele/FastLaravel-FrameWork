@@ -1,0 +1,23 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\{{ domain }};
+
+use App\DTOs\{{ domain }}\{{ action }}DTO;
+use Illuminate\Support\Facades\DB;
+
+final readonly class {{ action }}Service
+{
+    public function __construct(
+        // Injete repositórios pela interface (App\Repositories\Contracts\*), com binding no AppServiceProvider.
+    ) {}
+
+    public function execute({{ action }}DTO $dto): {{ action }}DTO
+    {
+        return DB::transaction(function () use ($dto): {{ action }}DTO {
+            // Regra de negócio, locks (lockForUpdate) e escrita via repositórios.
+            return $dto;
+        });
+    }
+}

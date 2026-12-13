@@ -1,0 +1,29 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\DTOs\{{ domain }};
+
+use App\Http\Requests\{{ domain }}\{{ action }}Request;
+use LogicException;
+
+final readonly class {{ action }}DTO
+{
+    public function __construct(
+        public int $userId,
+        public string $name,
+    ) {}
+
+    public static function fromRequest({{ action }}Request $request): self
+    {
+        /** @var array{name: string} $data */
+        $data = $request->validated();
+
+        $user = $request->user() ?? throw new LogicException('{{ action }} exige usuário autenticado.');
+
+        return new self(
+            userId: $user->id,
+            name: $data['name'],
+        );
+    }
+}

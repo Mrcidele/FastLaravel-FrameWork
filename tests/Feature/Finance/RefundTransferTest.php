@@ -14,13 +14,13 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
-use Tests\Concerns\SignsApiRequests;
+use Tests\Concerns\InteractsWithSignedApi;
 use Tests\TestCase;
 
 final class RefundTransferTest extends TestCase
 {
+    use InteractsWithSignedApi;
     use RefreshDatabase;
-    use SignsApiRequests;
 
     private Wallet $sender;
 

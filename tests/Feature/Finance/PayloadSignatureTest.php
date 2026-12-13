@@ -11,13 +11,13 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
-use Tests\Concerns\SignsApiRequests;
+use Tests\Concerns\InteractsWithSignedApi;
 use Tests\TestCase;
 
 final class PayloadSignatureTest extends TestCase
 {
+    use InteractsWithSignedApi;
     use RefreshDatabase;
-    use SignsApiRequests;
 
     private Wallet $sender;
 
@@ -72,6 +72,14 @@ final class PayloadSignatureTest extends TestCase
         $uri = route('api.v1.transfers.store');
 
         $this->rawPost($uri, $this->body(), $this->signatureHeaders('POST', $uri, $this->body()))->assertCreated();
+    }
+
+    public function test_post_signed_sends_a_complete_signed_request_in_one_line(): void
+    {
+        $this->postSigned(route('api.v1.transfers.store'), ['to_user_id' => $this->recipient->user_id, 'amount_cents' => 2_500, 'description' => 'Aluguel'])
+            ->assertCreated();
+
+        $this->assertSame(2, LedgerEntry::query()->count());
     }
 
     public function test_body_tampered_by_one_byte_is_rejected(): void

@@ -1,4 +1,4 @@
-.PHONY: help build-rust test-all lint-all dev prod-up reconcile
+.PHONY: help build-rust test-all lint-all dev prod-up reconcile feature signed-curl
 
 EDGE_LISTEN ?= 127.0.0.1:8080
 LARAVEL_UPSTREAM ?= 127.0.0.1:8000
@@ -27,6 +27,14 @@ dev: build-rust ## Sobe Laravel + Edge Gateway Rust + Queue Worker localmente co
 
 reconcile: ## Roda auditoria contábil e verificação da cadeia HMAC do Ledger
 	php artisan finance:reconcile-wallets --sync
+
+feature: ## Gera Request/DTO/Service/Resource/teste: make feature name=Order/CreateOrder
+	@test -n "$(name)" || { echo "Uso: make feature name=Dominio/Acao"; exit 2; }
+	php artisan make:domain-feature $(name)
+
+signed-curl: ## Curl assinado (60s): make signed-curl method=POST path=/api/v1/transfers payload='{"to_user_id":2}' token=1|...
+	@test -n "$(method)" -a -n "$(path)" || { echo "Uso: make signed-curl method=POST path=/api/v1/... [payload='{...}'] [token=...]"; exit 2; }
+	@php artisan dev:signed-curl $(method) '$(path)' '$(payload)' $(if $(token),--token='$(token)')
 
 prod-up: build-rust ## Inicia todos os processos via Supervisor (Produção)
 	php artisan config:cache

@@ -1,0 +1,43 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\{{ domain }};
+
+use App\DTOs\{{ domain }}\{{ action }}DTO;
+use App\Http\Requests\{{ domain }}\{{ action }}Request;
+use App\Http\Resources\{{ domain }}\{{ domain }}Resource;
+use App\Models\User;
+use App\Services\{{ domain }}\{{ action }}Service;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Validator;
+use Tests\Concerns\InteractsWithSignedApi;
+use Tests\TestCase;
+
+final class {{ action }}Test extends TestCase
+{
+    use InteractsWithSignedApi;
+    use RefreshDatabase;
+
+    // Rota financeira de escrita: $this->postSigned(route('...'), ['name' => '...'])->assertCreated();
+
+    public function test_service_returns_the_result(): void
+    {
+        $user = User::factory()->create();
+
+        $result = $this->app->make({{ action }}Service::class)->execute(new {{ action }}DTO($user->id, 'Exemplo'));
+
+        $this->assertSame('Exemplo', $result->name);
+        $this->assertSame(['name' => 'Exemplo'], {{ domain }}Resource::make($result)->toArray(new Request));
+    }
+
+    public function test_rules_reject_invalid_payload(): void
+    {
+        $rules = (new {{ action }}Request)->rules();
+
+        $this->assertTrue(Validator::make([], $rules)->fails());
+        $this->assertTrue(Validator::make(['name' => str_repeat('a', 256)], $rules)->fails());
+        $this->assertFalse(Validator::make(['name' => 'Exemplo'], $rules)->fails());
+    }
+}

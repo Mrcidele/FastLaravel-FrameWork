@@ -19,13 +19,13 @@ use Illuminate\Testing\TestResponse;
 use InvalidArgumentException;
 use Laravel\Sanctum\Sanctum;
 use LogicException;
-use Tests\Concerns\SignsApiRequests;
+use Tests\Concerns\InteractsWithSignedApi;
 use Tests\TestCase;
 
 final class TransferFundsTest extends TestCase
 {
+    use InteractsWithSignedApi;
     use RefreshDatabase;
-    use SignsApiRequests;
 
     private Wallet $sender;
 

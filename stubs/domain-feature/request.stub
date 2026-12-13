@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Requests\{{ domain }};
+
+use App\DTOs\{{ domain }}\{{ action }}DTO;
+use Illuminate\Foundation\Http\FormRequest;
+
+final class {{ action }}Request extends FormRequest
+{
+    public function authorize(): bool
+    {
+        // Autorização por recurso (anti-IDOR) vai numa Policy em app/Policies/.
+        return $this->user() !== null;
+    }
+
+    protected function prepareForValidation(): void
+    {
+        $name = $this->input('name');
+        if (is_string($name)) {
+            $this->merge(['name' => trim($name)]);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function rules(): array
+    {
+        return [
+            'name' => ['required', 'string', 'max:255'],
+        ];
+    }
+
+    public function toDto(): {{ action }}DTO
+    {
+        return {{ action }}DTO::fromRequest($this);
+    }
+}
