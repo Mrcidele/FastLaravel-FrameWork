@@ -19,11 +19,13 @@ use Illuminate\Testing\TestResponse;
 use InvalidArgumentException;
 use Laravel\Sanctum\Sanctum;
 use LogicException;
+use Tests\Concerns\SignsApiRequests;
 use Tests\TestCase;
 
 final class TransferFundsTest extends TestCase
 {
     use RefreshDatabase;
+    use SignsApiRequests;
 
     private Wallet $sender;
 
@@ -58,7 +60,7 @@ final class TransferFundsTest extends TestCase
     {
         Sanctum::actingAs($as ?? $this->sender->user()->firstOrFail());
 
-        return $this->postJson(
+        return $this->signedPostJson(
             route('api.v1.transfers.store'),
             $payload,
             $key === null ? [] : ['Idempotency-Key' => $key],
@@ -171,7 +173,7 @@ final class TransferFundsTest extends TestCase
 
     public function test_requires_authentication(): void
     {
-        $this->postJson(route('api.v1.transfers.store'), $this->payload(), ['Idempotency-Key' => (string) Str::uuid()])
+        $this->signedPostJson(route('api.v1.transfers.store'), $this->payload(), ['Idempotency-Key' => (string) Str::uuid()])
             ->assertUnauthorized();
     }
 

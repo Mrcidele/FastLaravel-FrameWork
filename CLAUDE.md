@@ -54,7 +54,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Command | `app/Console/Commands/<Dominio>/` | Comandos Artisan finos sobre Services; agendamentos em `routes/console.php` |
 | Borda (Rust) | `rust/edge_gateway/` | Reverse proxy std only: rate limit, fast-path de idempotência, circuit breaker, tracing W3C, Request-ID |
 | Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
-| Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
+| Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
 `LogicException`) e banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; em
@@ -81,6 +81,17 @@ Corpo `{"id","type","created_at","data"}` (idêntico entre tentativas; o recepto
 Redirects não são seguidos; resposta não-2xx ou falha de conexão/timeout incrementa `attempts` com backoff de
 1, 2, 4 e 8 min; na 5ª falha vira `failed` (dead letter, log `error`). Config em `config/finance.php`
 (`WEBHOOK_TARGET_URL`, `WEBHOOK_SIGNING_SECRET`, `WEBHOOK_TIMEOUT`); sem URL ou segredo nada é enviado.
+
+Trace no Laravel: `TraceContextMiddleware` (global, `prepend` em `bootstrap/app.php`) lê o trace-id do
+`traceparent` repassado pelo gateway (formato W3C validado; ausente/inválido → 32 hex aleatórios), faz
+`Log::shareContext(['trace_id' => ...])` a cada requisição e devolve `X-Trace-Id` (inclusive em erros).
+Assinatura de payload: `VerifyPayloadSignatureMiddleware` em `POST /api/v1/transfers` e
+`POST /api/v1/transfers/{referenceId}/refund` exige `X-Timestamp` (Unix, |agora − ts| ≤ 60s) e `X-Signature` =
+hex de `hash_hmac('sha256', "{timestamp}.{MÉTODO}.{path}.{corpo bruto}", config('finance.api_signing_secret'))`,
+com `path` = `getPathInfo()` sem query string (ex.: `/api/v1/transfers`). Comparação com `hash_equals()`;
+ausente, expirada, inválida ou `API_SIGNING_SECRET` vazio → 401 com a mesma mensagem. Dentro da janela de 60s
+a repetição exata é contida pela `Idempotency-Key`. Nos testes use `Tests\Concerns\SignsApiRequests`
+(`signedPostJson()`); o segredo de teste está no `phpunit.xml`.
 
 Consulta (`WalletController`, `auth:sanctum` + `throttle:60,1,wallet`; o prefixo separa o contador por usuário
 do das transferências): `GET /api/v1/wallet` → `WalletResource` (`balance_cents`, `currency`) e
@@ -179,7 +190,7 @@ senão `frankenphp php-server`, senão `php artisan serve`), `rust-edge-gateway`
 - `docker-compose.yml`: `app` (publica só a porta `8080` do gateway; `EDGE_PUBLIC_PORT` muda o lado do
   host), `postgres:16-alpine` e `redis:7-alpine` (AOF), com healthchecks, `depends_on: service_healthy`
   e volumes `postgres-data`/`redis-data`. Obrigatórias no `.env` do host: `APP_KEY`, `DB_PASSWORD`,
-  `LEDGER_HMAC_KEYS` (o compose falha sem elas). Migrations não rodam sozinhas:
+  `LEDGER_HMAC_KEYS`, `API_SIGNING_SECRET` (o compose falha sem elas). Migrations não rodam sozinhas:
   `docker compose exec app php artisan migrate --force`.
 
 ## Instalação offline do PHPStan (Composer com 403 do GitHub)

@@ -14,11 +14,13 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
+use Tests\Concerns\SignsApiRequests;
 use Tests\TestCase;
 
 final class RefundTransferTest extends TestCase
 {
     use RefreshDatabase;
+    use SignsApiRequests;
 
     private Wallet $sender;
 
@@ -34,7 +36,7 @@ final class RefundTransferTest extends TestCase
         $this->recipient = Wallet::factory()->withBalance(500)->create();
 
         Sanctum::actingAs($this->owner($this->sender));
-        $reference = $this->postJson(route('api.v1.transfers.store'), [
+        $reference = $this->signedPostJson(route('api.v1.transfers.store'), [
             'to_user_id' => $this->recipient->user_id,
             'amount_cents' => 2_500,
             'description' => 'Pagamento',
@@ -53,7 +55,7 @@ final class RefundTransferTest extends TestCase
     {
         Sanctum::actingAs($as ?? $this->owner($this->sender));
 
-        return $this->postJson(
+        return $this->signedPostJson(
             route('api.v1.transfers.refund', ['referenceId' => $referenceId ?? $this->referenceId]),
             [],
             ['Idempotency-Key' => $key ?? (string) Str::uuid()],
@@ -145,7 +147,7 @@ final class RefundTransferTest extends TestCase
         $this->refund($key)->assertCreated();
 
         Sanctum::actingAs($this->owner($this->sender));
-        $other = $this->postJson(route('api.v1.transfers.store'), [
+        $other = $this->signedPostJson(route('api.v1.transfers.store'), [
             'to_user_id' => $this->recipient->user_id,
             'amount_cents' => 100,
             'description' => 'Outra',
@@ -173,7 +175,7 @@ final class RefundTransferTest extends TestCase
     {
         $third = Wallet::factory()->create();
         Sanctum::actingAs($this->owner($this->recipient));
-        $this->postJson(route('api.v1.transfers.store'), [
+        $this->signedPostJson(route('api.v1.transfers.store'), [
             'to_user_id' => $third->user_id,
             'amount_cents' => 2_000,
             'description' => 'Gastou',
@@ -200,11 +202,11 @@ final class RefundTransferTest extends TestCase
         $url = route('api.v1.transfers.refund', ['referenceId' => $this->referenceId]);
         $this->app['auth']->forgetGuards();
 
-        $this->postJson($url, [], ['Idempotency-Key' => (string) Str::uuid()])->assertUnauthorized();
+        $this->signedPostJson($url, [], ['Idempotency-Key' => (string) Str::uuid()])->assertUnauthorized();
 
         Sanctum::actingAs($this->owner($this->sender));
-        $this->postJson($url)->assertUnprocessable()->assertJsonValidationErrors(['idempotency_key']);
-        $this->postJson($url, [], ['Idempotency-Key' => 'abc'])->assertUnprocessable()->assertJsonValidationErrors(['idempotency_key']);
+        $this->signedPostJson($url)->assertUnprocessable()->assertJsonValidationErrors(['idempotency_key']);
+        $this->signedPostJson($url, [], ['Idempotency-Key' => 'abc'])->assertUnprocessable()->assertJsonValidationErrors(['idempotency_key']);
 
         $this->assertSame(PaymentStatus::COMPLETED, $this->transfer()->status);
     }

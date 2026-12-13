@@ -8,6 +8,7 @@ use App\Exceptions\Finance\InsufficientFundsException;
 use App\Exceptions\Finance\InvalidTransferStateException;
 use App\Exceptions\Finance\WalletNotFoundException;
 use App\Http\Middleware\SecurityHeadersMiddleware;
+use App\Http\Middleware\TraceContextMiddleware;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -25,6 +26,8 @@ return Application::configure(basePath: dirname(__DIR__))
     // Listeners são registrados explicitamente no AppServiceProvider; a descoberta automática os duplicaria.
     ->withEvents(discover: false)
     ->withMiddleware(function (Middleware $middleware): void {
+        // Primeiro da pilha: o trace_id entra no contexto de log antes de qualquer outro middleware.
+        $middleware->prepend(TraceContextMiddleware::class);
         $middleware->append(SecurityHeadersMiddleware::class);
         // rust/edge_gateway (loopback) sobrescreve X-Forwarded-For/Proto; sem isso o throttle por IP veria só 127.0.0.1.
         $middleware->trustProxies(

@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 return [
+    // HMAC-SHA256 exigido em X-Signature nas rotas financeiras de escrita (VerifyPayloadSignatureMiddleware).
+    'api_signing_secret' => env('API_SIGNING_SECRET'),
+
     'ledger' => [
         // Chaves do HMAC-SHA256 que encadeia os lançamentos, por versão: '{"1":"base64:...","2":"..."}'.
         // Cada valor aceita "base64:..." como o APP_KEY. Para rotacionar, adicione uma versão nova e

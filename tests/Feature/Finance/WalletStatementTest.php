@@ -13,11 +13,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
+use Tests\Concerns\SignsApiRequests;
 use Tests\TestCase;
 
 final class WalletStatementTest extends TestCase
 {
     use RefreshDatabase;
+    use SignsApiRequests;
 
     private Wallet $alice;
 
@@ -196,7 +198,7 @@ final class WalletStatementTest extends TestCase
         $this->getJson(route('api.v1.wallet.entries'))->assertTooManyRequests();
 
         // O contador das transferências não foi consumido pelas consultas.
-        $this->postJson(route('api.v1.transfers.store'), [
+        $this->signedPostJson(route('api.v1.transfers.store'), [
             'to_user_id' => $this->bob->user_id,
             'amount_cents' => 50,
             'description' => 'Teste',
