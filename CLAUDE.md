@@ -206,6 +206,16 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | `make feature name=Dominio/Acao` | `php artisan make:domain-feature`: gera a feature nas camadas do projeto (abaixo) |
 | `make signed-curl method=POST path=/api/v1/... [payload='{...}'] [token=...]` | `php artisan dev:signed-curl`: imprime curl assinado |
 
+CI (`.github/workflows/ci.yml`, push em `main`/`claude/**` e pull requests; os demais workflows vêm do
+esqueleto do Laravel): job `rust` (matriz `ledger_engine`/`edge_gateway`, toolchain **1.85** igual ao Dockerfile,
+cache do Cargo, `cargo clippy --locked --all-targets -- -D warnings` e `cargo test --locked`) e job `laravel`
+(PHP 8.4 com `pdo_pgsql`, `ffi`, `pcntl`, `mbstring`, `bcmath`; service `postgres:16-alpine` com `pg_isready`;
+`cargo build --release` do `ledger_engine`, `composer install`, Pint, PHPStan e `php artisan test --fail-on-skipped`
+contra o PostgreSQL, seguido de `finance:reconcile-wallets --sync` exigindo `motor: rust-ffi`). Variáveis `DB_*`
+do job prevalecem sobre o `<env>` do `phpunit.xml`. Como no PostgreSQL nenhum teste pode ser pulado, teste
+exclusivo de outro driver não pode usar `markTestSkipped` (use um double, como em `LedgerPartitionTest`).
+O Clippy 1.85 tem lints que versões novas não têm (ex.: `format_collect`, `precedence`): valide com 1.85.
+
 `docker/supervisord.conf` (caminhos em `/var/www/html`, usuário `www-data`): `laravel-octane`
 (`docker/start-http.sh` em `127.0.0.1:8000`: Octane/FrankenPHP se `laravel/octane` estiver instalado,
 senão `frankenphp php-server`, senão `php artisan serve`), `rust-edge-gateway` (`0.0.0.0:8080` →

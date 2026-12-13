@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'claude/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Mesma versão do estágio rust-builder do Dockerfile (os crates declaram rust-version = "1.85").
+  RUST_TOOLCHAIN: '1.85'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.crate }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [ledger_engine, edge_gateway]
+
+    defaults:
+      run:
+        working-directory: rust/${{ matrix.crate }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/${{ matrix.crate }}/target
+          key: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ matrix.crate }}-${{ hashFiles(format('rust/{0}/Cargo.lock', matrix.crate)) }}
+          restore-keys: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ matrix.crate }}-
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+  laravel:
+    name: Laravel (PHP 8.4 + PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: fastlaravel_test
+          POSTGRES_USER: fastlaravel
+          POSTGRES_PASSWORD: fastlaravel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fastlaravel -d fastlaravel_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Variáveis reais do processo prevalecem sobre o <env> do phpunit.xml (que usa SQLite em memória).
+    # Credenciais descartáveis do service container, não segredos.
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: fastlaravel_test
+      DB_USERNAME: fastlaravel
+      DB_PASSWORD: fastlaravel
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, ffi, pcntl, mbstring, bcmath
+          coverage: none
+          tools: composer:v2
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/ledger_engine/target
+          key: cargo-release-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-ledger_engine-${{ hashFiles('rust/ledger_engine/Cargo.lock', 'rust/ledger_engine/src/**') }}
+          restore-keys: cargo-release-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-ledger_engine-
+
+      # A suíte usa o motor FFI real (libledger_engine.so); sem ele cairia no fallback PHP.
+      - name: Build ledger_engine (release)
+        working-directory: rust/ledger_engine
+        run: cargo build --release --locked
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ runner.os }}-php8.4-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-php8.4-
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+
+      - name: Pint
+        run: ./vendor/bin/pint --test
+
+      - name: PHPStan
+        run: ./vendor/bin/phpstan analyse --memory-limit=512M
+
+      # --fail-on-skipped: no PostgreSQL nenhum teste pode ser pulado (triggers, particionamento e FFI rodam).
+      - name: Tests (PostgreSQL 16)
+        run: php artisan test --fail-on-skipped
+
+      - name: Verify native ledger engine
+        env:
+          LEDGER_HMAC_KEYS: '{"1":"ci-ledger-hmac-key"}'
+        run: |
+          php artisan migrate --force
+          php artisan finance:reconcile-wallets --sync | tee reconcile.log
+          grep -q 'motor: rust-ffi' reconcile.log

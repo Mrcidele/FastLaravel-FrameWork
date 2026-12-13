@@ -7,6 +7,7 @@ namespace Tests\Feature\Finance;
 use App\Enums\Finance\EntryType;
 use App\Models\LedgerEntry;
 use App\Models\Wallet;
+use App\Repositories\Contracts\LedgerPartitionRepositoryInterface;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
@@ -14,6 +15,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Mockery\MockInterface;
 use Tests\TestCase;
 
 final class LedgerPartitionTest extends TestCase
@@ -55,13 +57,21 @@ final class LedgerPartitionTest extends TestCase
 
     public function test_command_is_a_no_op_without_a_partitioned_table(): void
     {
-        if (DB::getDriverName() === 'pgsql') {
-            $this->markTestSkipped('Cenário dos drivers sem particionamento (SQLite).');
-        }
+        $this->mock(LedgerPartitionRepositoryInterface::class, function (MockInterface $mock): void {
+            $mock->shouldReceive('isPartitioned')->once()->andReturnFalse();
+            $mock->shouldNotReceive('createMonthlyPartition');
+        });
 
         $this->artisan('finance:ensure-ledger-partitions')
             ->expectsOutputToContain('nada a fazer')
             ->assertSuccessful();
+    }
+
+    public function test_only_postgres_reports_a_partitioned_ledger(): void
+    {
+        $repository = $this->app->make(LedgerPartitionRepositoryInterface::class);
+
+        $this->assertSame(DB::getDriverName() === 'pgsql', $repository->isPartitioned());
     }
 
     public function test_migration_partitions_the_ledger_by_month(): void

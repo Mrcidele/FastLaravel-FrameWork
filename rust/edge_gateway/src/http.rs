@@ -212,7 +212,7 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
     while i < input.len() {
         if input[i] == b'%' {
             if let (Some(h), Some(l)) = (input.get(i + 1).copied().and_then(hex), input.get(i + 2).copied().and_then(hex)) {
-                out.push(h << 4 | l);
+                out.push((h << 4) | l);
                 i += 3;
                 continue;
             }
