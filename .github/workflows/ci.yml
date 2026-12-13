@@ -144,6 +144,11 @@ jobs:
           cp .env.example .env
           php artisan key:generate
 
+      - name: Validate OpenAPI 3.1 spec
+        run: |
+          python3 -m pip install --quiet openapi-spec-validator
+          python3 -m openapi_spec_validator docs/openapi.yaml
+
       - name: Pint
         run: ./vendor/bin/pint --test
 

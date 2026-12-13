@@ -55,6 +55,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Command | `app/Console/Commands/<Dominio>/` | Comandos Artisan finos sobre Services; agendamentos em `routes/console.php` |
 | Borda (Rust) | `rust/edge_gateway/` | Reverse proxy std only: rate limit, fast-path de idempotência, circuit breaker, tracing W3C, Request-ID |
 | Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
+| Ops | `app/Services/Ops/`, `app/DTOs/Ops/`, `app/Http/Resources/Ops/` | Saúde operacional (`OpsHealthService`); contrato em `docs/openapi.yaml` |
 | Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
@@ -114,6 +115,17 @@ saldo < valor → `InsufficientFundsException` (422), `appendLedgerEntry(DEBIT)`
 gasto duplo enquanto o pagamento externo processa; chave `{Idempotency-Key}:withdrawal`) e outbox
 `withdrawal.requested` com `destination`. Confirmação/estorno de saque falho ainda não existe.
 O payload do outbox implementa `App\Contracts\Finance\WebhookPayload` (`aggregateId()`, `toArray()`).
+
+Ops (`OpsController`, `GET /api/v1/ops/health`, `auth:sanctum` + `throttle:60,1,ops`): `OpsHealthService` reúne
+`RustLedgerBridge::isNative()`/`engine()`, `currentKeyVersion()` (sem chave configurada → `null`),
+`OutboxWebhookRepositoryInterface::countByStatus()` (`pending`/`failed`; índice em `outbox_webhooks.status`) e
+`DatabaseHealthRepositoryInterface::probe()` (`SELECT 1` no PDO de escrita e no de leitura; falha → `ok=false`, sem a
+mensagem do driver) → `OpsHealthResource`. Degradado (banco inacessível ou chave HMAC ativa ausente) → 503; o fallback
+PHP do motor e dead letters não degradam. Não há papel de administrador: qualquer usuário autenticado vê o endpoint.
+OpenAPI: `docs/openapi.yaml` (3.1) é o contrato de todas as rotas, servido por `OpsController::openApi()` em
+`GET /api/v1/docs/openapi.yaml` (público fora de produção; em produção exige token Sanctum, checado no controller para
+não depender do ambiente no `route:cache`). Rota nova ou alterada exige atualizar o arquivo: `OpenApiDocsTest` falha se
+um método + caminho de `api/` não estiver em `paths`, e o CI valida com `openapi-spec-validator`.
 
 Consulta (`WalletController`, `auth:sanctum` + `throttle:60,1,wallet`; o prefixo separa o contador por usuário
 do das transferências): `GET /api/v1/wallet` → `WalletResource` (`balance_cents`, `currency`) e
@@ -208,6 +220,7 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 ```sh
 ./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/, phpVersion 8.4 (independe do PHP local)
 ./vendor/bin/pint              # formatação (preset Laravel)
+python3 -m openapi_spec_validator docs/openapi.yaml   # contrato OpenAPI 3.1 (pip install openapi-spec-validator)
 php artisan test               # suíte completa (SQLite; testes de PostgreSQL são pulados)
 DB_CONNECTION=pgsql DB_HOST=... php artisan test   # mesma suíte no PostgreSQL 16, inclusive particionamento
 (cd rust/ledger_engine && cargo test --offline && cargo clippy --all-targets -- -D warnings && cargo build --release)
@@ -231,7 +244,7 @@ CI (`.github/workflows/ci.yml`, push em `main`/`claude/**` e pull requests; os d
 esqueleto do Laravel): job `rust` (matriz `ledger_engine`/`edge_gateway`, toolchain **1.85** igual ao Dockerfile,
 cache do Cargo, `cargo clippy --locked --all-targets -- -D warnings` e `cargo test --locked`) e job `laravel`
 (PHP 8.4 com `pdo_pgsql`, `ffi`, `pcntl`, `mbstring`, `bcmath`; service `postgres:16-alpine` com `pg_isready`;
-`cargo build --release` do `ledger_engine`, `composer install`, Pint, PHPStan e `php artisan test --fail-on-skipped`
+`cargo build --release` do `ledger_engine`, `composer install`, validação do `docs/openapi.yaml`, Pint, PHPStan e `php artisan test --fail-on-skipped`
 contra o PostgreSQL, seguido de `finance:reconcile-wallets --sync` exigindo `motor: rust-ffi`). Variáveis `DB_*`
 do job prevalecem sobre o `<env>` do `phpunit.xml`. Como no PostgreSQL nenhum teste pode ser pulado, teste
 exclusivo de outro driver não pode usar `markTestSkipped` (use um double, como em `LedgerPartitionTest`).

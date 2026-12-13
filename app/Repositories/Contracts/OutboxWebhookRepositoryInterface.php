@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repositories\Contracts;
 
 use App\Contracts\Finance\WebhookPayload;
+use App\Enums\Finance\OutboxStatus;
 use App\Enums\Finance\WebhookEvent;
 use App\Models\OutboxWebhook;
 use Carbon\CarbonImmutable;
@@ -17,6 +18,8 @@ interface OutboxWebhookRepositoryInterface
     public function enqueue(WebhookEvent $event, WebhookPayload $payload, CarbonImmutable $now): OutboxWebhook;
 
     public function find(string $id): ?OutboxWebhook;
+
+    public function countByStatus(OutboxStatus $status): int;
 
     /**
      * Trava (deve rodar dentro de transação) e retorna os ids pendentes com next_retry_at vencido.

@@ -1,0 +1,857 @@
+openapi: 3.1.0
+info:
+  title: FastLaravel-FrameWork API
+  version: 1.0.0
+  summary: Carteira digital com ledger imutável, transferências, cash-in e cash-out.
+  description: |
+    Todas as requisições passam pelo edge gateway (Rust), única porta publicada. Ele aplica rate limit
+    (429 + `Retry-After`), valida o formato da `Idempotency-Key` em `POST /api/v1/transfers`, bloqueia
+    duplicatas em voo (409), abre o circuit breaker quando o Laravel falha (503 + `Retry-After`) e devolve
+    `X-Request-Id`, `X-Trace-Id` e `X-Edge-Latency-Us` em toda resposta.
+
+    **Assinatura de payload** (rotas financeiras de escrita): `X-Timestamp` (Unix, ±60s) e
+    `X-Signature` = hex de `HMAC-SHA256("{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}", segredo)`, com
+    `path` sem query string (ex.: `/api/v1/transfers`). O segredo é `API_SIGNING_SECRET` para clientes e
+    `DEPOSIT_WEBHOOK_SECRET` para o webhook de depósito. Ausente, expirada ou inválida → 401.
+
+    Valores monetários são inteiros em centavos. Nenhuma rota recebe id de carteira: o escopo é sempre o
+    usuário autenticado.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://127.0.0.1:8080
+    description: Edge gateway local (make dev / docker compose)
+tags:
+  - name: Users
+  - name: Wallet
+  - name: Transfers
+  - name: Cash-in
+  - name: Cash-out
+  - name: Ops
+
+paths:
+  /api/v1/users:
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: Cadastro de usuário
+      description: A carteira BRL é criada de forma assíncrona (fila) após o cadastro.
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Usuário criado.
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/X-Trace-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/wallet:
+    get:
+      tags: [Wallet]
+      operationId: showWallet
+      summary: Saldo da carteira do usuário autenticado
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+      responses:
+        '200':
+          description: Saldo atual.
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/X-Trace-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Wallet'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/wallet/entries:
+    get:
+      tags: [Wallet]
+      operationId: listWalletEntries
+      summary: Extrato paginado por cursor
+      description: Do lançamento mais recente para o mais antigo, 25 por página.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - name: type
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/EntryType'
+        - name: cursor
+          in: query
+          required: false
+          description: Valor de `meta.next_cursor` da página anterior. Cursor forjado → 422.
+          schema:
+            type: string
+            maxLength: 256
+      responses:
+        '200':
+          description: Página do extrato.
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/X-Trace-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntryPage'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/transfers:
+    post:
+      tags: [Transfers]
+      operationId: createTransfer
+      summary: Transferência entre carteiras
+      description: |
+        Informe exatamente um destino: `to_user_id` ou `to_key` (e-mail ou telefone do destinatário,
+        normalizado no servidor). Chave inexistente, ambígua ou sem carteira → 422 com mensagem genérica
+        (sem enumeração de contas). Na transferência por chave a resposta traz `to_key` no lugar de
+        `to_user_id`. Repetição com a mesma `Idempotency-Key` e o mesmo payload → 200 com o resultado original.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+            examples:
+              porId:
+                value: { to_user_id: 2, amount_cents: 2500, description: Aluguel }
+              porEmail:
+                value: { to_key: bia@example.com, amount_cents: 2500, description: Aluguel }
+              porTelefone:
+                value: { to_key: (11) 98888-7777, amount_cents: 2500, description: Aluguel }
+      responses:
+        '201':
+          $ref: '#/components/responses/TransferCreated'
+        '200':
+          $ref: '#/components/responses/TransferReplayed'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/transfers/{referenceId}/refund:
+    post:
+      tags: [Transfers]
+      operationId: refundTransfer
+      summary: Estorno de transferência (somente o remetente)
+      security:
+        - sanctum: []
+      parameters:
+        - name: referenceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      responses:
+        '201':
+          description: Estorno criado.
+          headers:
+            X-Trace-Id:
+              $ref: '#/components/headers/X-Trace-Id'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Refund'
+        '200':
+          description: Repetição com a mesma `Idempotency-Key`; devolve o estorno original.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Refund'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/webhooks/deposits:
+    post:
+      tags: [Cash-in]
+      operationId: processDeposit
+      summary: Webhook de depósito do provedor de pagamentos
+      description: |
+        Autenticado apenas pela assinatura com `DEPOSIT_WEBHOOK_SECRET` (sem token Bearer). Idempotente por
+        `external_transaction_id`: a mesma entrega devolve 200 com o lançamento original; o mesmo id com outro
+        usuário, valor ou moeda → 409. A `Idempotency-Key` não é exigida.
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepositRequest'
+      responses:
+        '201':
+          description: Depósito creditado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Deposit'
+        '200':
+          description: Entrega repetida; devolve o depósito original.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Deposit'
+        '401':
+          $ref: '#/components/responses/InvalidSignature'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/withdrawals:
+    post:
+      tags: [Cash-out]
+      operationId: requestWithdrawal
+      summary: Solicitação de saque
+      description: |
+        Debita a carteira imediatamente (bloqueio preventivo contra gasto duplo enquanto o pagamento externo
+        processa) e publica o webhook `withdrawal.requested`. Saldo insuficiente → 422.
+      security:
+        - sanctum: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawalRequest'
+      responses:
+        '201':
+          description: Saque registrado (pendente no processador).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Withdrawal'
+        '200':
+          description: Repetição com a mesma `Idempotency-Key`; devolve o saque original.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Withdrawal'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/ops/health:
+    get:
+      tags: [Ops]
+      operationId: opsHealth
+      summary: Estado operacional
+      description: |
+        Motor do ledger (Rust FFI ou fallback PHP), versão da chave HMAC ativa, fila do outbox e conexões de
+        leitura/escrita do banco. Responde 503 quando algum item está degradado. Não expõe segredos nem
+        mensagens de erro do banco.
+      security:
+        - sanctum: []
+      responses:
+        '200':
+          description: Tudo operacional.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/OpsHealth'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '503':
+          description: Algum componente degradado (mesmo corpo, `status` = `degraded`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/OpsHealth'
+
+  /api/v1/docs/openapi.yaml:
+    get:
+      tags: [Ops]
+      operationId: openApiSpec
+      summary: Esta especificação
+      description: Pública fora de produção; em produção exige token Sanctum.
+      security:
+        - {}
+        - sanctum: []
+      responses:
+        '200':
+          description: Documento OpenAPI 3.1.
+          content:
+            application/yaml:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /up:
+    get:
+      tags: [Ops]
+      operationId: up
+      summary: Healthcheck público do Laravel
+      responses:
+        '200':
+          description: Aplicação no ar.
+
+components:
+  securitySchemes:
+    sanctum:
+      type: http
+      scheme: bearer
+      description: 'Token pessoal do Laravel Sanctum (`Authorization: Bearer <token>`).'
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID (v4 ou v7) único por operação. A mesma chave com outro payload → 409.
+      schema:
+        type: string
+        format: uuid
+        maxLength: 64
+    XTimestamp:
+      name: X-Timestamp
+      in: header
+      required: true
+      description: Unix timestamp (segundos) usado na assinatura; aceito com diferença de até 60s.
+      schema:
+        type: string
+        pattern: '^\d{1,12}$'
+    XSignature:
+      name: X-Signature
+      in: header
+      required: true
+      description: 'Hex de HMAC-SHA256("{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}", segredo).'
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context. Válido mantém o trace-id; ausente ou inválido inicia um trace novo.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+
+  headers:
+    X-Trace-Id:
+      description: Trace-id W3C (32 hex) da requisição, presente também em respostas de erro.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{32}$'
+    X-Request-Id:
+      description: UUIDv7 gerado pelo edge gateway.
+      schema:
+        type: string
+        format: uuid
+    Retry-After:
+      description: Segundos até tentar de novo.
+      schema:
+        type: integer
+        minimum: 0
+
+  responses:
+    TransferCreated:
+      description: Transferência concluída.
+      headers:
+        X-Trace-Id:
+          $ref: '#/components/headers/X-Trace-Id'
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                $ref: '#/components/schemas/Transfer'
+    TransferReplayed:
+      description: Repetição com a mesma `Idempotency-Key`; devolve a transferência original.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                $ref: '#/components/schemas/Transfer'
+    Unauthenticated:
+      description: Token ausente/inválido ou assinatura ausente, expirada ou inválida.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InvalidSignature:
+      description: Assinatura ausente, expirada ou inválida.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            message: Assinatura da requisição ausente, expirada ou inválida.
+    Forbidden:
+      description: O usuário não pode executar a ação sobre o recurso.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Recurso inexistente (ou usuário sem carteira).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Idempotency-Key/external_transaction_id reutilizado com outros dados, transição de status inválida ou requisição idêntica em processamento.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Dados inválidos ou regra de negócio violada (saldo insuficiente, moeda diferente, chave de destino inválida).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationError'
+    TooManyRequests:
+      description: Rate limit da borda ou do Laravel excedido.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: Circuit breaker do edge gateway aberto.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+    ValidationError:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+    Cents:
+      type: integer
+      minimum: 1
+      maximum: 100000000
+      description: Valor em centavos.
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      examples: [BRL]
+    EntryType:
+      type: string
+      enum: [credit, debit]
+    Timestamp:
+      type: [string, 'null']
+      format: date-time
+
+    CreateUserRequest:
+      type: object
+      required: [name, email, password, password_confirmation]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          format: password
+          maxLength: 255
+        password_confirmation:
+          type: string
+          format: password
+        phone:
+          type: [string, 'null']
+          maxLength: 20
+          description: Normalizado para dígitos; usado como chave de transferência.
+    User:
+      type: object
+      required: [id, name, email, phone, created_at]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type: [string, 'null']
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    Wallet:
+      type: object
+      required: [balance_cents, currency]
+      properties:
+        balance_cents:
+          type: integer
+        currency:
+          $ref: '#/components/schemas/Currency'
+    LedgerEntry:
+      type: object
+      required: [reference_id, type, amount_cents, balance_after_cents, description, created_at]
+      properties:
+        reference_id:
+          type: string
+          format: uuid
+        type:
+          $ref: '#/components/schemas/EntryType'
+        amount_cents:
+          type: integer
+        balance_after_cents:
+          type: integer
+        description:
+          type: [string, 'null']
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    LedgerEntryPage:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+        links:
+          type: object
+          properties:
+            first:
+              type: [string, 'null']
+            last:
+              type: [string, 'null']
+            prev:
+              type: [string, 'null']
+            next:
+              type: [string, 'null']
+        meta:
+          type: object
+          required: [per_page, next_cursor]
+          properties:
+            path:
+              type: string
+            per_page:
+              type: integer
+              const: 25
+            next_cursor:
+              type: [string, 'null']
+            prev_cursor:
+              type: [string, 'null']
+
+    TransferRequest:
+      type: object
+      required: [amount_cents, description]
+      oneOf:
+        - required: [to_user_id]
+          not:
+            required: [to_key]
+        - required: [to_key]
+          not:
+            required: [to_user_id]
+      properties:
+        to_user_id:
+          type: integer
+          minimum: 1
+        to_key:
+          type: string
+          maxLength: 255
+          description: E-mail (trim + minúsculas) ou telefone (só dígitos, 10 a 13). Não pode ser a própria chave.
+        amount_cents:
+          $ref: '#/components/schemas/Cents'
+        description:
+          type: string
+          maxLength: 255
+    Transfer:
+      type: object
+      required: [reference_id, from_user_id, amount_cents, description, balance_after_cents, created_at]
+      properties:
+        reference_id:
+          type: string
+          format: uuid
+          description: UUIDv7.
+        from_user_id:
+          type: integer
+        to_user_id:
+          type: integer
+          description: Presente só quando o destino foi informado por `to_user_id`.
+        to_key:
+          type: string
+          description: Presente só quando o destino foi informado por chave (valor normalizado).
+        amount_cents:
+          type: integer
+        description:
+          type: string
+        balance_after_cents:
+          type: integer
+          description: Saldo do remetente após o débito (o do destinatário nunca é exposto).
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    Refund:
+      type: object
+      required: [reference_id, refund_reference_id, status, amount_cents, balance_after_cents, refunded_at]
+      properties:
+        reference_id:
+          type: string
+          format: uuid
+        refund_reference_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [refunded]
+        amount_cents:
+          type: integer
+        balance_after_cents:
+          type: integer
+        refunded_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    DepositRequest:
+      type: object
+      required: [external_transaction_id, user_id, amount_cents, currency]
+      properties:
+        external_transaction_id:
+          type: string
+          maxLength: 56
+          pattern: '^[A-Za-z0-9._:-]+$'
+        user_id:
+          type: integer
+          minimum: 1
+        amount_cents:
+          $ref: '#/components/schemas/Cents'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    Deposit:
+      type: object
+      required: [reference_id, external_transaction_id, amount_cents, currency, status, created_at]
+      properties:
+        reference_id:
+          type: string
+          format: uuid
+        external_transaction_id:
+          type: string
+        amount_cents:
+          type: integer
+        currency:
+          $ref: '#/components/schemas/Currency'
+        status:
+          type: string
+          const: completed
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    WithdrawalRequest:
+      type: object
+      required: [amount_cents, destination]
+      properties:
+        amount_cents:
+          $ref: '#/components/schemas/Cents'
+        destination:
+          type: string
+          maxLength: 140
+          description: Chave Pix ou conta de destino.
+    Withdrawal:
+      type: object
+      required: [reference_id, amount_cents, currency, status, balance_after_cents, requested_at]
+      properties:
+        reference_id:
+          type: string
+          format: uuid
+        amount_cents:
+          type: integer
+        currency:
+          $ref: '#/components/schemas/Currency'
+        status:
+          type: string
+          const: pending
+        balance_after_cents:
+          type: integer
+        requested_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    DatabaseConnectionStatus:
+      type: object
+      required: [ok, latency_ms]
+      properties:
+        ok:
+          type: boolean
+        latency_ms:
+          type: [number, 'null']
+    OpsHealth:
+      type: object
+      required: [status, ledger_engine, outbox, database, checked_at]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        ledger_engine:
+          type: object
+          required: [rust_ffi_loaded, engine, hmac_key_version]
+          properties:
+            rust_ffi_loaded:
+              type: boolean
+            engine:
+              type: string
+              enum: [rust-ffi, php]
+            hmac_key_version:
+              type: [integer, 'null']
+              description: Versão de LEDGER_HMAC_CURRENT_VERSION; null se a chave dela não estiver configurada.
+        outbox:
+          type: object
+          required: [pending, failed]
+          properties:
+            pending:
+              type: integer
+              minimum: 0
+            failed:
+              type: integer
+              minimum: 0
+              description: Dead letters (5 tentativas falharam).
+        database:
+          type: object
+          required: [connection, read_write_split, write, read]
+          properties:
+            connection:
+              type: string
+            read_write_split:
+              type: boolean
+            write:
+              $ref: '#/components/schemas/DatabaseConnectionStatus'
+            read:
+              $ref: '#/components/schemas/DatabaseConnectionStatus'
+        checked_at:
+          type: string
+          format: date-time

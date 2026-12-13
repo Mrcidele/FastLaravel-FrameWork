@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Api\V1\DepositWebhookController;
+use App\Http\Controllers\Api\V1\OpsController;
 use App\Http\Controllers\Api\V1\TransferController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\WalletController;
@@ -38,4 +39,11 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/wallet', [WalletController::class, 'show'])->name('api.v1.wallet.show');
         Route::get('/wallet/entries', [WalletController::class, 'entries'])->name('api.v1.wallet.entries');
     });
+
+    Route::get('/ops/health', [OpsController::class, 'health'])
+        ->middleware(['auth:sanctum', 'throttle:60,1,ops'])
+        ->name('api.v1.ops.health');
+
+    // Pública fora de produção; em produção o controller exige token Sanctum.
+    Route::get('/docs/openapi.yaml', [OpsController::class, 'openApi'])->name('api.v1.docs.openapi');
 });

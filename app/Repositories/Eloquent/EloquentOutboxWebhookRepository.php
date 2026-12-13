@@ -33,6 +33,11 @@ final readonly class EloquentOutboxWebhookRepository implements OutboxWebhookRep
         return $this->model->newQuery()->find($id);
     }
 
+    public function countByStatus(OutboxStatus $status): int
+    {
+        return $this->model->newQuery()->where('status', $status)->count();
+    }
+
     public function lockDueIds(CarbonImmutable $now, int $limit): array
     {
         /** @var list<string> */

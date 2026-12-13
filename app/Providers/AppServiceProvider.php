@@ -7,6 +7,7 @@ namespace App\Providers;
 use App\Events\User\UserRegistered;
 use App\Listeners\Finance\CreateUserWalletListener;
 use App\Listeners\User\SendWelcomeNotificationListener;
+use App\Repositories\Contracts\DatabaseHealthRepositoryInterface;
 use App\Repositories\Contracts\LedgerPartitionRepositoryInterface;
 use App\Repositories\Contracts\OutboxWebhookRepositoryInterface;
 use App\Repositories\Contracts\TransferRepositoryInterface;
@@ -16,6 +17,7 @@ use App\Repositories\Eloquent\EloquentOutboxWebhookRepository;
 use App\Repositories\Eloquent\EloquentTransferRepository;
 use App\Repositories\Eloquent\EloquentUserRepository;
 use App\Repositories\Eloquent\EloquentWalletRepository;
+use App\Repositories\Eloquent\PdoDatabaseHealthRepository;
 use App\Repositories\Eloquent\PostgresLedgerPartitionRepository;
 use App\Services\Rust\RustLedgerBridge;
 use Illuminate\Contracts\Config\Repository as Config;
@@ -36,6 +38,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->bind(TransferRepositoryInterface::class, EloquentTransferRepository::class);
         $this->app->bind(OutboxWebhookRepositoryInterface::class, EloquentOutboxWebhookRepository::class);
         $this->app->bind(LedgerPartitionRepositoryInterface::class, PostgresLedgerPartitionRepository::class);
+        $this->app->bind(DatabaseHealthRepositoryInterface::class, PdoDatabaseHealthRepository::class);
 
         // Singleton imutável: a biblioteca nativa é carregada uma vez por processo (seguro no Octane).
         $this->app->singleton(RustLedgerBridge::class, static function (Application $app): RustLedgerBridge {

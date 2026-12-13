@@ -64,6 +64,9 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
 | Idempotência | `Idempotency-Key` obrigatória: o gateway faz um filtro rápido e o Laravel é a fonte da verdade. No PostgreSQL a unicidade global é garantida pela tabela `ledger_entry_idempotency_keys`, alimentada por trigger. |
 | Anti-tampering e anti-replay | `X-Signature` = `hash_hmac('sha256', "{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}", API_SIGNING_SECRET)`, comparada com `hash_equals`. A diferença de relógio aceita é de ±60s. |
 | Anti-IDOR | Rotas de consulta sem id de carteira, sempre com escopo no usuário autenticado. Estorno só pelo remetente. |
+| Anti-enumeração | Transferência por chave (e-mail/telefone): chave inexistente, ambígua ou sem carteira devolve o mesmo 422, e a resposta não traz o id interno do destinatário. |
+| Cash-in autêntico | O webhook de depósito exige assinatura com `DEPOSIT_WEBHOOK_SECRET`, distinto do segredo dos clientes; é idempotente por `external_transaction_id`. |
+| Saque sem gasto duplo | O saque debita na mesma transação que valida o saldo (carteira travada), antes de o pagamento externo ser processado. |
 | Entrega confiável de eventos | Transactional outbox. Webhooks assinados (`X-Webhook-Signature`), com backoff exponencial e dead letter após 5 tentativas. |
 | Proteção do PHP | Rate limit, validação de formato e circuit breaker na borda, antes de acordar o PHP. |
 | Rastreabilidade | O trace-id do `traceparent` aparece em `X-Trace-Id` e no contexto de todo log do Laravel. |
@@ -80,7 +83,9 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
 | `POST /withdrawals` | assinatura, `auth:sanctum`, `throttle:20,1,withdrawal`, `Idempotency-Key` | Saque (`amount_cents`, `destination`). Debita na hora (bloqueio preventivo), 422 sem saldo. Gera `withdrawal.requested`. |
 | `GET /wallet` | `auth:sanctum`, `throttle:60,1,wallet` | `balance_cents` e `currency` da carteira do usuário. |
 | `GET /wallet/entries?type=credit\|debit&cursor=` | `auth:sanctum`, `throttle:60,1,wallet` | Extrato do mais recente para o mais antigo, 25 por página (`meta.next_cursor`). |
-| `GET /up` | — | Healthcheck. |
+| `GET /ops/health` | `auth:sanctum`, `throttle:60,1,ops` | Motor do ledger (`rust_ffi_loaded`, `engine`), versão da chave HMAC ativa, outbox `pending`/`failed` e conexões de escrita/leitura do banco. 503 se degradado (banco inacessível ou chave ativa ausente). |
+| `GET /docs/openapi.yaml` | público fora de produção; `auth:sanctum` em produção | Contrato OpenAPI 3.1 (`docs/openapi.yaml`). |
+| `GET /up` | — | Healthcheck público. |
 
 Tokens Sanctum não são emitidos pela API; crie-os fora dela, por exemplo `$user->createToken('app')->plainTextToken` no `php artisan tinker`.
 
@@ -92,6 +97,17 @@ SIG=$(printf '%s' "$TS.POST./api/v1/transfers.$BODY" | openssl dgst -sha256 -hma
 curl -X POST http://127.0.0.1:8080/api/v1/transfers \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -H 'Accept: application/json' \
   -H "Idempotency-Key: $(uuidgen)" -H "X-Timestamp: $TS" -H "X-Signature: $SIG" -d "$BODY"
+```
+
+## Contrato OpenAPI
+
+`docs/openapi.yaml` (OpenAPI 3.1) descreve todas as rotas, os headers de segurança (`Authorization`, `Idempotency-Key`,
+`X-Timestamp`, `X-Signature`, `traceparent`), os headers de resposta (`X-Trace-Id`, `X-Request-Id`, `Retry-After`) e os
+schemas de requisição, resposta e erro. É servido em `GET /api/v1/docs/openapi.yaml`. O teste `OpenApiDocsTest` falha se
+uma rota da API não estiver documentada, e o CI valida o arquivo com `openapi-spec-validator`. Para validar localmente:
+
+```bash
+python3 -m pip install openapi-spec-validator && python3 -m openapi_spec_validator docs/openapi.yaml
 ```
 
 ## Variáveis de ambiente
@@ -136,6 +152,15 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `finance:process-outbox [--limit=100]` | a cada minuto | Enfileira os webhooks pendentes vencidos. |
 | `finance:ensure-ledger-partitions [--months=2]` | mensal, dia 1, 03:00 | Cria as partições do mês atual e dos próximos. No SQLite não faz nada. |
 
+## CI/CD
+
+`.github/workflows/ci.yml` roda em push para `main`/`claude/**` e em pull requests:
+
+| Job | O que faz |
+|---|---|
+| `rust` (matriz `ledger_engine`, `edge_gateway`) | Toolchain 1.85 (a mesma do Dockerfile), cache do Cargo, `cargo clippy --locked --all-targets -- -D warnings` e `cargo test --locked`. |
+| `laravel` | PHP 8.4 (`pdo_pgsql`, `ffi`, `pcntl`, `mbstring`, `bcmath`) com service `postgres:16-alpine`. Compila o `ledger_engine`, instala o Composer, valida o OpenAPI, roda Pint, PHPStan e `php artisan test --fail-on-skipped` contra o PostgreSQL e, no fim, `finance:reconcile-wallets --sync` exigindo `motor: rust-ffi`. |
+
 ## Desenvolvimento
 
 ```bash
@@ -169,7 +194,9 @@ A imagem é multi-stage: `rust:1.85-slim` compila os crates e `dunglas/frankenph
 ## Estrutura
 
 ```
-app/            Laravel por camada e domínio (Finance, User): Http, DTOs, Services, Repositories, Jobs…
+app/            Laravel por camada e domínio (Finance, User, Ops): Http, DTOs, Services, Repositories, Jobs…
+docs/           openapi.yaml (contrato OpenAPI 3.1)
+.github/        workflow de CI
 rust/edge_gateway/   reverse proxy de borda (std only)
 rust/ledger_engine/  cdylib do HMAC encadeado (FFI, ABI 2)
 docker/         entrypoint, start-http.sh, supervisord.conf
