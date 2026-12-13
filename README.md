@@ -76,6 +76,8 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
 | `POST /users` | `throttle:10,1` | Cadastro (`name`, `email`, `password`, `password_confirmation`, `phone?`). A carteira BRL é criada pela fila. |
 | `POST /transfers` | assinatura, `auth:sanctum`, `throttle:30,1`, `Idempotency-Key` | Transferência (`to_user_id`, `amount_cents`, `description`). Responde 201; uma repetição devolve 200. |
 | `POST /transfers/{referenceId}/refund` | assinatura, `auth:sanctum`, `throttle:20,1`, `Idempotency-Key` | Estorno pelo remetente (409 se o status não permitir). |
+| `POST /webhooks/deposits` | assinatura com `DEPOSIT_WEBHOOK_SECRET` | Cash-in do provedor (`external_transaction_id`, `user_id`, `amount_cents`, `currency`). Idempotente por `external_transaction_id`: repetição devolve 200, mesmo id com outros dados 409. Gera `deposit.completed`. |
+| `POST /withdrawals` | assinatura, `auth:sanctum`, `throttle:20,1,withdrawal`, `Idempotency-Key` | Saque (`amount_cents`, `destination`). Debita na hora (bloqueio preventivo), 422 sem saldo. Gera `withdrawal.requested`. |
 | `GET /wallet` | `auth:sanctum`, `throttle:60,1,wallet` | `balance_cents` e `currency` da carteira do usuário. |
 | `GET /wallet/entries?type=credit\|debit&cursor=` | `auth:sanctum`, `throttle:60,1,wallet` | Extrato do mais recente para o mais antigo, 25 por página (`meta.next_cursor`). |
 | `GET /up` | — | Healthcheck. |
@@ -103,6 +105,7 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `LEDGER_ENGINE_NATIVE` | `true` | Usa o motor Rust via FFI quando disponível. |
 | `LEDGER_ENGINE_PATH` | `rust/ledger_engine/target/release/libledger_engine.so` | Caminho da biblioteca nativa. |
 | `API_SIGNING_SECRET` | obrigatória | Segredo do `X-Signature` nas rotas financeiras de escrita. Vazio recusa tudo com 401. |
+| `DEPOSIT_WEBHOOK_SECRET` | vazio | Segredo do `X-Signature` do webhook de depósito (só o provedor de pagamentos o conhece). Vazio recusa depósitos com 401. |
 | `WEBHOOK_TARGET_URL` / `WEBHOOK_SIGNING_SECRET` | vazio | Destino e segredo dos webhooks. Sem eles, nada é enviado. |
 | `WEBHOOK_TIMEOUT` | `10` | Timeout, em segundos, da entrega de webhook. |
 | `DB_READ_HOST` | `DB_HOST` | Réplica de leitura do PostgreSQL (`sticky`). |

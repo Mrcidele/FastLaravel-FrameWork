@@ -15,14 +15,15 @@ trait InteractsWithSignedApi
     /**
      * Requisição de escrita completa em 1 linha: Idempotency-Key (UUID) gerada, X-Timestamp e X-Signature válidos.
      * Um Idempotency-Key passado em $headers prevalece (útil para testar repetição).
+     * $signer: "api" (clientes) ou "deposits" (webhook do provedor), como no middleware.
      *
      * @param  array<mixed>  $data
      * @param  array<string, string>  $headers
      * @return TestResponse<Response>
      */
-    protected function postSigned(string $uri, array $data = [], array $headers = []): TestResponse
+    protected function postSigned(string $uri, array $data = [], array $headers = [], string $signer = 'api'): TestResponse
     {
-        return $this->signedPostJson($uri, $data, $headers + ['Idempotency-Key' => (string) Str::uuid7()]);
+        return $this->signedPostJson($uri, $data, $headers + ['Idempotency-Key' => (string) Str::uuid7()], $signer);
     }
 
     /**
@@ -32,18 +33,18 @@ trait InteractsWithSignedApi
      * @param  array<string, string>  $headers
      * @return TestResponse<Response>
      */
-    protected function signedPostJson(string $uri, array $data = [], array $headers = []): TestResponse
+    protected function signedPostJson(string $uri, array $data = [], array $headers = [], string $signer = 'api'): TestResponse
     {
-        return $this->postJson($uri, $data, $headers + $this->signatureHeaders('POST', $uri, (string) json_encode($data)));
+        return $this->postJson($uri, $data, $headers + $this->signatureHeaders('POST', $uri, (string) json_encode($data), signer: $signer));
     }
 
     /**
      * @return array{X-Timestamp: string, X-Signature: string}
      */
-    protected function signatureHeaders(string $method, string $uri, string $body, ?int $timestamp = null): array
+    protected function signatureHeaders(string $method, string $uri, string $body, ?int $timestamp = null, string $signer = 'api'): array
     {
         $timestamp = (string) ($timestamp ?? CarbonImmutable::now()->getTimestamp());
-        $secret = config('finance.api_signing_secret');
+        $secret = config(VerifyPayloadSignatureMiddleware::SECRETS[$signer]);
         $this->assertIsString($secret);
 
         return [

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories\Eloquent;
 
-use App\DTOs\Finance\TransferWebhookPayloadDTO;
+use App\Contracts\Finance\WebhookPayload;
 use App\Enums\Finance\OutboxStatus;
 use App\Enums\Finance\WebhookEvent;
 use App\Models\OutboxWebhook;
@@ -17,11 +17,11 @@ final readonly class EloquentOutboxWebhookRepository implements OutboxWebhookRep
         private OutboxWebhook $model,
     ) {}
 
-    public function enqueue(WebhookEvent $event, TransferWebhookPayloadDTO $payload, CarbonImmutable $now): OutboxWebhook
+    public function enqueue(WebhookEvent $event, WebhookPayload $payload, CarbonImmutable $now): OutboxWebhook
     {
         return $this->model->newQuery()->create([
             'event_type' => $event,
-            'aggregate_id' => $payload->referenceId,
+            'aggregate_id' => $payload->aggregateId(),
             'payload' => $payload->toArray(),
             'status' => OutboxStatus::PENDING,
             'next_retry_at' => $now,

@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace App\DTOs\Finance;
 
+use App\Contracts\Finance\WebhookPayload;
 use App\Enums\Finance\PaymentStatus;
 
-final readonly class TransferWebhookPayloadDTO
+final readonly class TransferWebhookPayloadDTO implements WebhookPayload
 {
     public function __construct(
         public string $referenceId,
@@ -19,9 +20,11 @@ final readonly class TransferWebhookPayloadDTO
         public ?string $refundReferenceId = null,
     ) {}
 
-    /**
-     * @return array<string, int|string|null>
-     */
+    public function aggregateId(): string
+    {
+        return $this->referenceId;
+    }
+
     public function toArray(): array
     {
         return [

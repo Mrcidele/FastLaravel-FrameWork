@@ -6,6 +6,9 @@ return [
     // HMAC-SHA256 exigido em X-Signature nas rotas financeiras de escrita (VerifyPayloadSignatureMiddleware).
     'api_signing_secret' => env('API_SIGNING_SECRET'),
 
+    // Segredo exclusivo do provedor de pagamentos no webhook de depósito (POST /api/v1/webhooks/deposits).
+    'deposit_webhook_secret' => env('DEPOSIT_WEBHOOK_SECRET'),
+
     'ledger' => [
         // Chaves do HMAC-SHA256 que encadeia os lançamentos, por versão: '{"1":"base64:...","2":"..."}'.
         // Cada valor aceita "base64:..." como o APP_KEY. Para rotacionar, adicione uma versão nova e

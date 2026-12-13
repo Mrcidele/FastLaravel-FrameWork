@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories\Contracts;
 
-use App\DTOs\Finance\TransferWebhookPayloadDTO;
+use App\Contracts\Finance\WebhookPayload;
 use App\Enums\Finance\WebhookEvent;
 use App\Models\OutboxWebhook;
 use Carbon\CarbonImmutable;
@@ -14,7 +14,7 @@ interface OutboxWebhookRepositoryInterface
     /**
      * Grava a mensagem como pendente; deve rodar na mesma transação que altera o agregado.
      */
-    public function enqueue(WebhookEvent $event, TransferWebhookPayloadDTO $payload, CarbonImmutable $now): OutboxWebhook;
+    public function enqueue(WebhookEvent $event, WebhookPayload $payload, CarbonImmutable $now): OutboxWebhook;
 
     public function find(string $id): ?OutboxWebhook;
 

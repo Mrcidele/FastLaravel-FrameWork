@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\Api\V1\DepositWebhookController;
 use App\Http\Controllers\Api\V1\TransferController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\WalletController;
+use App\Http\Controllers\Api\V1\WithdrawalController;
 use App\Http\Middleware\VerifyPayloadSignatureMiddleware;
 use Illuminate\Support\Facades\Route;
 
@@ -21,6 +23,15 @@ Route::prefix('v1')->group(function (): void {
         ->whereUuid('referenceId')
         ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1'])
         ->name('api.v1.transfers.refund');
+
+    // Cash-in: chamado pelo provedor de pagamentos, autenticado só pela assinatura com DEPOSIT_WEBHOOK_SECRET.
+    Route::post('/webhooks/deposits', [DepositWebhookController::class, 'store'])
+        ->middleware(VerifyPayloadSignatureMiddleware::class.':deposits')
+        ->name('api.v1.webhooks.deposits');
+
+    Route::post('/withdrawals', [WithdrawalController::class, 'store'])
+        ->middleware([VerifyPayloadSignatureMiddleware::class, 'auth:sanctum', 'throttle:20,1,withdrawal'])
+        ->name('api.v1.withdrawals.store');
 
     // Prefixo "wallet": sem ele o contador por usuário seria o mesmo das rotas de transferência.
     Route::middleware(['auth:sanctum', 'throttle:60,1,wallet'])->group(function (): void {

@@ -14,11 +14,20 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Anti-tampering e anti-replay das rotas financeiras de escrita:
- * X-Signature = hex(hash_hmac('sha256', "{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}", API_SIGNING_SECRET)).
+ * X-Signature = hex(hash_hmac('sha256', "{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}", segredo do assinante)).
+ *
+ * O parâmetro escolhe o segredo: "api" (padrão, clientes) ou "deposits" (provedor de pagamentos). Segredos
+ * separados impedem que quem assina requisições de cliente consiga forjar um depósito.
  */
 final readonly class VerifyPayloadSignatureMiddleware
 {
     public const int TOLERANCE_SECONDS = 60;
+
+    /** Assinante → chave de configuração do segredo. */
+    public const array SECRETS = [
+        'api' => 'finance.api_signing_secret',
+        'deposits' => 'finance.deposit_webhook_secret',
+    ];
 
     public function __construct(
         private Config $config,
@@ -28,12 +37,12 @@ final readonly class VerifyPayloadSignatureMiddleware
     /**
      * @param  Closure(Request): Response  $next
      */
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, string $signer = 'api'): Response
     {
-        $secret = $this->config->get('finance.api_signing_secret');
+        $secret = isset(self::SECRETS[$signer]) ? $this->config->get(self::SECRETS[$signer]) : null;
         if (! is_string($secret) || $secret === '') {
             // Falha fechada: sem segredo, qualquer assinatura seria forjável.
-            $this->logger->error('API_SIGNING_SECRET não configurado; requisições financeiras assinadas são recusadas.');
+            $this->logger->error('Segredo de assinatura não configurado; requisições assinadas são recusadas.', ['signer' => $signer]);
 
             return self::reject();
         }

@@ -92,7 +92,22 @@ hex de `hash_hmac('sha256', "{timestamp}.{MÉTODO}.{path}.{corpo bruto}", config
 com `path` = `getPathInfo()` sem query string (ex.: `/api/v1/transfers`). Comparação com `hash_equals()`;
 ausente, expirada, inválida ou `API_SIGNING_SECRET` vazio → 401 com a mesma mensagem. Dentro da janela de 60s
 a repetição exata é contida pela `Idempotency-Key`. Nos testes use `Tests\Concerns\InteractsWithSignedApi`
-(`postSigned()`); o segredo de teste está no `phpunit.xml`.
+(`postSigned()`); o segredo de teste está no `phpunit.xml`. O parâmetro do middleware escolhe o segredo
+(`VerifyPayloadSignatureMiddleware::SECRETS`): padrão `api` (`API_SIGNING_SECRET`) e `:deposits`
+(`DEPOSIT_WEBHOOK_SECRET`), para que quem tem o segredo dos clientes não consiga forjar depósitos. Nos testes,
+`postSigned(..., signer: 'deposits')`.
+
+Cash-in (`POST /api/v1/webhooks/deposits`, sem `auth:sanctum`: a assinatura `:deposits` autentica o provedor):
+`ProcessDepositRequest` → `ProcessDepositDTO` → `ProcessDepositService`. Idempotência por `external_transaction_id`
+(chave do ledger `deposit:{id}`, `max:56`; a `Idempotency-Key` não é exigida): mesma entrega → 200 com o
+lançamento original; mesmo id com outro usuário/valor/moeda → 409. Em `DB::transaction()`: `findByUserIdForUpdate`
+(sem carteira → 422), moeda igual à da carteira, `appendLedgerEntry(CREDIT)` e outbox `deposit.completed`.
+Cash-out (`POST /api/v1/withdrawals`, assinatura + `auth:sanctum` + `throttle:20,1,withdrawal` + `Idempotency-Key`):
+`WithdrawalRequest` → `RequestWithdrawalDTO` → `RequestWithdrawalService`. Em `DB::transaction()`: trava a carteira,
+saldo < valor → `InsufficientFundsException` (422), `appendLedgerEntry(DEBIT)` imediato (bloqueio preventivo contra
+gasto duplo enquanto o pagamento externo processa; chave `{Idempotency-Key}:withdrawal`) e outbox
+`withdrawal.requested` com `destination`. Confirmação/estorno de saque falho ainda não existe.
+O payload do outbox implementa `App\Contracts\Finance\WebhookPayload` (`aggregateId()`, `toArray()`).
 
 Consulta (`WalletController`, `auth:sanctum` + `throttle:60,1,wallet`; o prefixo separa o contador por usuário
 do das transferências): `GET /api/v1/wallet` → `WalletResource` (`balance_cents`, `currency`) e
