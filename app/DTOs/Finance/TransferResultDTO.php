@@ -15,5 +15,7 @@ final readonly class TransferResultDTO
         public LedgerEntry $debit,
         public LedgerEntry $credit,
         public bool $replayed,
+        // Preenchida quando o destino veio por chave: a resposta mostra a chave, não o id interno.
+        public ?string $toKey = null,
     ) {}
 }

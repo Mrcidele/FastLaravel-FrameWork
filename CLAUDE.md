@@ -69,6 +69,12 @@ transação dos lançamentos. Mudança de status só via `TransferRepositoryInte
 Estorno (`POST /api/v1/transfers/{referenceId}/refund`, só o remetente): trava a linha da
 transferência e depois as carteiras (ordem crescente de `user_id`), exige saldo do destinatário e
 grava novo par DEBIT/CREDIT com `reference_id` próprio (`refund_reference_id`).
+Destino por chave: `to_key` (alternativa exclusiva ao `to_user_id`, `prohibits`) é normalizado em
+`TransferFundsRequest::prepareForValidation()` (com `@`: trim + minúsculas; senão só dígitos, 10–13) e validado
+só no formato; a própria chave (e-mail/telefone do usuário) → 422 de validação. O `TransferFundsService` resolve
+via `UserRepositoryInterface::findByKey()` (telefone compartilhado é ambíguo → null; índice em `users.phone`);
+chave inexistente, ambígua ou sem carteira → `InvalidRecipientKeyException` (422, mensagem única, sem
+enumeração). A resposta traz `to_key` no lugar de `to_user_id`.
 Ordem global de locks: `transfers` (quando houver) → `wallets` por `user_id` crescente.
 Tipos de atributos com cast (enums, datas) são declarados com `@property` no Model para o Larastan.
 

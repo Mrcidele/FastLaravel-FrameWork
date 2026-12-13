@@ -30,4 +30,15 @@ final readonly class EloquentUserRepository implements UserRepositoryInterface
     {
         return User::query()->where('email', $email)->first();
     }
+
+    public function findByKey(string $key): ?User
+    {
+        if (str_contains($key, '@')) {
+            return $this->findByEmail($key);
+        }
+
+        $matches = User::query()->where('phone', $key)->limit(2)->get();
+
+        return $matches->count() === 1 ? $matches->first() : null;
+    }
 }

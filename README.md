@@ -74,7 +74,7 @@ As regras obrigatórias de código e arquitetura estão em [`CLAUDE.md`](CLAUDE.
 | Método e rota | Proteções | Descrição |
 |---|---|---|
 | `POST /users` | `throttle:10,1` | Cadastro (`name`, `email`, `password`, `password_confirmation`, `phone?`). A carteira BRL é criada pela fila. |
-| `POST /transfers` | assinatura, `auth:sanctum`, `throttle:30,1`, `Idempotency-Key` | Transferência (`to_user_id`, `amount_cents`, `description`). Responde 201; uma repetição devolve 200. |
+| `POST /transfers` | assinatura, `auth:sanctum`, `throttle:30,1`, `Idempotency-Key` | Transferência (`to_user_id` ou `to_key`, `amount_cents`, `description`). `to_key` é e-mail ou telefone do destinatário (normalizado; a resposta mostra a chave, não o id). Chave inexistente, ambígua ou sem carteira → 422 genérico. Responde 201; uma repetição devolve 200. |
 | `POST /transfers/{referenceId}/refund` | assinatura, `auth:sanctum`, `throttle:20,1`, `Idempotency-Key` | Estorno pelo remetente (409 se o status não permitir). |
 | `POST /webhooks/deposits` | assinatura com `DEPOSIT_WEBHOOK_SECRET` | Cash-in do provedor (`external_transaction_id`, `user_id`, `amount_cents`, `currency`). Idempotente por `external_transaction_id`: repetição devolve 200, mesmo id com outros dados 409. Gera `deposit.completed`. |
 | `POST /withdrawals` | assinatura, `auth:sanctum`, `throttle:20,1,withdrawal`, `Idempotency-Key` | Saque (`amount_cents`, `destination`). Debita na hora (bloqueio preventivo), 422 sem saldo. Gera `withdrawal.requested`. |

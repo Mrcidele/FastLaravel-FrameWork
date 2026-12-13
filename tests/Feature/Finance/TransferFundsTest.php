@@ -6,6 +6,7 @@ namespace Tests\Feature\Finance;
 
 use App\DTOs\Finance\TransferDTO;
 use App\Enums\Finance\EntryType;
+use App\Exceptions\Finance\InvalidRecipientKeyException;
 use App\Models\LedgerEntry;
 use App\Models\User;
 use App\Models\Wallet;
@@ -199,6 +200,109 @@ final class TransferFundsTest extends TestCase
 
         $this->transfer($this->payload(['to_user_id' => $this->sender->user_id]), (string) Str::uuid())
             ->assertUnprocessable()->assertJsonValidationErrors(['to_user_id']);
+
+        $this->assertDatabaseCount('ledger_entries', 0);
+    }
+
+    /**
+     * @param  array<string, mixed>  $overrides
+     * @return array<string, mixed>
+     */
+    private function keyPayload(string $key, array $overrides = []): array
+    {
+        $payload = $this->payload(['to_key' => $key, ...$overrides]);
+        unset($payload['to_user_id']);
+
+        return $payload;
+    }
+
+    private function recipientWithKeys(): User
+    {
+        $user = $this->recipient->user()->firstOrFail();
+        $user->forceFill(['email' => 'bia.souza@example.test', 'phone' => '11988887777'])->save();
+
+        return $user;
+    }
+
+    public function test_transfer_by_email_key_is_normalized_and_hides_recipient_id(): void
+    {
+        $this->recipientWithKeys();
+
+        $response = $this->transfer($this->keyPayload('  Bia.Souza@EXAMPLE.test  '), (string) Str::uuid())
+            ->assertCreated()
+            ->assertJsonPath('data.to_key', 'bia.souza@example.test')
+            ->assertJsonMissingPath('data.to_user_id')
+            ->assertJsonPath('data.balance_after_cents', 7_500);
+
+        $this->assertSame(3_000, $this->recipient->refresh()->balance_cents);
+        $referenceId = $response->json('data.reference_id');
+        $this->assertIsString($referenceId);
+        $this->assertSame(0, $this->signedSum($referenceId));
+    }
+
+    public function test_transfer_by_formatted_phone_key(): void
+    {
+        $this->recipientWithKeys();
+        $key = (string) Str::uuid();
+
+        $first = $this->transfer($this->keyPayload('(11) 98888-7777'), $key)
+            ->assertCreated()
+            ->assertJsonPath('data.to_key', '11988887777');
+
+        // Repetição idempotente, mesmo com outra formatação da mesma chave.
+        $replay = $this->transfer($this->keyPayload('11 988887777'), $key)->assertOk();
+        $this->assertSame($first->json('data.reference_id'), $replay->json('data.reference_id'));
+
+        $this->assertSame(7_500, $this->sender->refresh()->balance_cents);
+        $this->assertSame(3_000, $this->recipient->refresh()->balance_cents);
+        $this->assertDatabaseCount('ledger_entries', 2);
+    }
+
+    public function test_unknown_key_or_key_without_wallet_returns_the_same_generic_422(): void
+    {
+        $this->recipientWithKeys();
+        User::factory()->create(['email' => 'sem.carteira@example.test', 'phone' => '21977776666']);
+        // Telefone compartilhado é ambíguo: não escolhe um destinatário.
+        User::factory()->count(2)->create(['phone' => '31966665555']);
+
+        $responses = [];
+        foreach (['ninguem@example.test', 'sem.carteira@example.test', '21977776666', '(31) 96666-5555', '11900000000'] as $key) {
+            $responses[] = $this->transfer($this->keyPayload($key), (string) Str::uuid())
+                ->assertUnprocessable()
+                ->json();
+        }
+
+        $this->assertSame([['message' => InvalidRecipientKeyException::MESSAGE]], array_values(array_unique($responses, SORT_REGULAR)));
+        $this->assertDatabaseCount('ledger_entries', 0);
+        $this->assertSame(10_000, $this->sender->refresh()->balance_cents);
+    }
+
+    public function test_cannot_transfer_to_own_key(): void
+    {
+        $this->sender->user()->firstOrFail()->forceFill(['email' => 'eu@example.test', 'phone' => '11955554444'])->save();
+
+        foreach (['EU@example.test ', '(11) 95555-4444'] as $key) {
+            $this->transfer($this->keyPayload($key), (string) Str::uuid())
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['to_key' => 'Não é possível transferir para a própria chave.']);
+        }
+
+        $this->assertDatabaseCount('ledger_entries', 0);
+    }
+
+    public function test_validates_recipient_key_format_and_exclusivity(): void
+    {
+        $this->recipientWithKeys();
+
+        $this->transfer($this->keyPayload('nao-e-email@'), (string) Str::uuid())->assertJsonValidationErrors(['to_key']);
+        $this->transfer($this->keyPayload('123'), (string) Str::uuid())->assertJsonValidationErrors(['to_key']);
+        $this->transfer($this->keyPayload(str_repeat('a', 250).'@x.com'), (string) Str::uuid())->assertJsonValidationErrors(['to_key']);
+        $this->transfer($this->payload(['to_key' => 'bia.souza@example.test']), (string) Str::uuid())
+            ->assertUnprocessable()->assertJsonValidationErrors(['to_user_id']);
+
+        $withoutRecipient = $this->payload();
+        unset($withoutRecipient['to_user_id']);
+        $this->transfer($withoutRecipient, (string) Str::uuid())->assertJsonValidationErrors(['to_user_id', 'to_key']);
 
         $this->assertDatabaseCount('ledger_entries', 0);
     }
