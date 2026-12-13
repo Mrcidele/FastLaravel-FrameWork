@@ -144,6 +144,7 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `make reconcile` | `finance:reconcile-wallets --sync`: saldos e cadeia HMAC (exit 1 se divergir). |
 | `make prod-up` | Compila, gera caches e sobe o `docker/supervisord.conf`. |
 | `make feature name=Order/CreateOrder` | Gera Request, DTO, Service, Resource e teste da feature (`make:domain-feature`). |
+| `make load-test` | Smoke de carga e caos contra a stack no ar (`scripts/load-smoke.sh`, abaixo). |
 | `make signed-curl method=POST path=/api/v1/transfers payload='{...}' token=...` | Imprime um `curl` assinado, válido por 60s (`dev:signed-curl`). |
 
 | Artisan | Agenda | O que faz |
@@ -151,6 +152,29 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `finance:reconcile-wallets [--sync]` | diário, 02:00 | Compara saldo e ledger e reverifica a cadeia HMAC. |
 | `finance:process-outbox [--limit=100]` | a cada minuto | Enfileira os webhooks pendentes vencidos. |
 | `finance:ensure-ledger-partitions [--months=2]` | mensal, dia 1, 03:00 | Cria as partições do mês atual e dos próximos. No SQLite não faz nada. |
+
+## Carga e caos
+
+`make load-test` (`scripts/load-smoke.sh`) usa só `curl`, `openssl`, `jq` e `php` contra a stack já no ar
+(`make dev`): cria contas com saldo via depósito (`php artisan dev:load-fixtures`), dispara leituras e transferências
+concorrentes assinadas (inclusive a mesma `Idempotency-Key` em paralelo), mede o bloqueio da borda (422/429,
+p95 < 50ms), força o circuit breaker por Closed → Open → Half-Open → Closed com um upstream de caos e termina
+conferindo a soma dos saldos e `finance:reconcile-wallets --sync`. Com o [k6](https://k6.io) instalado, também roda
+`tests/load/k6_financial_stress.js` e `tests/load/k6_chaos_breaker.js` (instruções no topo de cada arquivo).
+
+Para concorrência real no Laravel, suba com PostgreSQL e vários workers, e afrouxe o rate limit do gateway principal:
+
+```bash
+PHP_CLI_SERVER_WORKERS=8 php artisan serve --port=8000
+```
+
+```bash
+EDGE_RATE_BURST=500 EDGE_RATE_PER_SEC=200 rust/edge_gateway/target/release/edge_gateway
+```
+
+```bash
+make load-test
+```
 
 ## CI/CD
 
@@ -201,5 +225,6 @@ rust/edge_gateway/   reverse proxy de borda (std only)
 rust/ledger_engine/  cdylib do HMAC encadeado (FFI, ABI 2)
 docker/         entrypoint, start-http.sh, supervisord.conf
 stubs/          tipos do FFI para o PHPStan
-tests/          Feature (HTTP, filas, PostgreSQL) e Unit
+tests/          Feature (HTTP, filas, PostgreSQL), Unit e load/ (k6 + upstream de caos)
+scripts/        dev.sh e load-smoke.sh
 ```

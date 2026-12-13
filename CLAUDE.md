@@ -210,6 +210,27 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 - **Testes de rotas assinadas:** `Tests\Concerns\InteractsWithSignedApi`. `postSigned($uri, $data)` gera
   `Idempotency-Key` (UUIDv7, um passado em `$headers` prevalece), `X-Timestamp` e `X-Signature`;
   `signedPostJson()` só assina (para testar a validação da `Idempotency-Key`).
+- **Carga e caos (`tests/load/`, `make load-test`):** `scripts/load-smoke.sh` roda contra a stack já no ar
+  (`GATEWAY_URL`, padrão `http://127.0.0.1:8080`; `LARAVEL_URL`, padrão `http://127.0.0.1:8000`), só com `curl`
+  paralelo (`xargs -P`), `openssl`, `jq` e `php`, lendo banco e segredos do mesmo `.env`/`APP_ENV` da stack.
+  Fases: contas via `php artisan dev:load-fixtures --users= --balance= --output= [--ttl=]` (usuário + carteira +
+  saldo por `ProcessDepositService`, ou seja, pelo ledger; tokens Sanctum com expiração gravados num JSON 0600, nunca
+  no terminal; recusado em produção); rajada de `GET /api/v1/wallet`; transferências assinadas concorrentes por id,
+  e-mail e telefone (aceita 201, 422 só de saldo insuficiente e 429) e a mesma `Idempotency-Key` ×10 em paralelo
+  (um único 201, demais 200/409, um único `reference_id`); borda num gateway próprio (`LOAD_EDGE_PORT`, 18081,
+  burst 30): chave inválida → 422 do gateway, flood → 429 com `Retry-After`, p95 < 50ms; caos num gateway
+  (`LOAD_CHAOS_GATEWAY_PORT`, 18082; limiar 3, aberto 2s) diante de `tests/load/chaos-upstream.php` (`php -S` em
+  `LOAD_CHAOS_UPSTREAM_PORT`, 18090; `POST /__chaos/mode` `up|down|slow`, contador `hits`): Closed → 500 ×3 → Open
+  (503 + `Retry-After`, upstream intocado) → Half-Open (uma sonda, 4 × 503) → Closed; k6, se instalado; por fim
+  soma dos saldos conservada e `finance:reconcile-wallets --sync` sem divergência. Exit 1 em qualquer falha.
+  `artisan serve` só repassa `APP_ENV` (e `PHP_CLI_SERVER_WORKERS`) ao servidor: para outro banco use um
+  `.env.<APP_ENV>` (fora do git) e `APP_ENV=<env>` nos dois lados; para concorrência real,
+  `PHP_CLI_SERVER_WORKERS=8 php artisan serve` (exige `pcntl`/`posix`) e PostgreSQL (o SQLite serializa escritas).
+  Os limites do gateway principal (`EDGE_RATE_*`) e o `throttle` por usuário também geram 429: o smoke os tolera
+  nas fases de volume. `tests/load/k6_financial_stress.js` (cenários `wallet_reads`, `transfers`, `edge_flood`; HMAC
+  via `k6/crypto`, UUIDv4, `traceparent`; thresholds: p95 do flood < 50ms, 0 status inesperado, saldo total
+  conservado entre `setup` e `teardown`) e `tests/load/k6_chaos_breaker.js` usam as mesmas contas (`ACCOUNTS_FILE`)
+  e o mesmo upstream de caos; nenhum dos dois exige downloads para o smoke funcionar.
 - **Teste manual:** `php artisan dev:signed-curl POST /api/v1/transfers '{"to_user_id":2,...}' --token=...`
   imprime um `curl` para o gateway (`--url`, padrão `http://127.0.0.1:8080`) com `X-Timestamp`, `X-Signature` e
   `Idempotency-Key`; o corpo é enviado exatamente como assinado e a query string fica fora da assinatura.
@@ -238,6 +259,7 @@ Equivalente via `Makefile` (`make help` lista os alvos):
 | `make reconcile` | `php artisan finance:reconcile-wallets --sync` (saldos + cadeia HMAC; exit 1 se divergir) |
 | `make prod-up` | Compila, `config:cache`/`route:cache`/`event:cache` e sobe `docker/supervisord.conf` |
 | `make feature name=Dominio/Acao` | `php artisan make:domain-feature`: gera a feature nas camadas do projeto (abaixo) |
+| `make load-test` | `scripts/load-smoke.sh`: carga, borda (422/429, p95 < 50ms), caos no circuit breaker e reconciliação contra a stack no ar |
 | `make signed-curl method=POST path=/api/v1/... [payload='{...}'] [token=...]` | `php artisan dev:signed-curl`: imprime curl assinado |
 
 CI (`.github/workflows/ci.yml`, push em `main`/`claude/**` e pull requests; os demais workflows vêm do

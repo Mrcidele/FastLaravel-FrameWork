@@ -1,4 +1,4 @@
-.PHONY: help build-rust test-all lint-all dev prod-up reconcile feature signed-curl
+.PHONY: help build-rust test-all lint-all dev prod-up reconcile feature signed-curl load-test
 
 EDGE_LISTEN ?= 127.0.0.1:8080
 LARAVEL_UPSTREAM ?= 127.0.0.1:8000
@@ -24,6 +24,10 @@ test-all: build-rust ## Executa a suíte completa (Rust unit/integration + PHPUn
 dev: build-rust ## Sobe Laravel + Edge Gateway Rust + Queue Worker localmente com graceful shutdown
 	@chmod +x scripts/dev.sh
 	@EDGE_LISTEN=$(EDGE_LISTEN) LARAVEL_UPSTREAM=$(LARAVEL_UPSTREAM) ./scripts/dev.sh
+
+load-test: build-rust ## Smoke de carga e caos contra a stack no ar (make dev): curl paralelo, borda, circuit breaker e reconciliação
+	@chmod +x scripts/load-smoke.sh
+	./scripts/load-smoke.sh
 
 reconcile: ## Roda auditoria contábil e verificação da cadeia HMAC do Ledger
 	php artisan finance:reconcile-wallets --sync
