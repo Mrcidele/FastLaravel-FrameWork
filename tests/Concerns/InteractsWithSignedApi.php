@@ -54,4 +54,22 @@ trait InteractsWithSignedApi
             ),
         ];
     }
+
+    /**
+     * Assinatura assimétrica (parceiro em api_clients): X-Signature = hex(Ed25519 destacada da mesma mensagem do HMAC).
+     *
+     * @return array{X-Client-Id: string, X-Timestamp: string, X-Signature: string}
+     */
+    protected function ed25519Headers(string $clientId, #[\SensitiveParameter] string $secretKey, string $method, string $uri, string $body, ?int $timestamp = null): array
+    {
+        $timestamp = (string) ($timestamp ?? CarbonImmutable::now()->getTimestamp());
+        $message = VerifyPayloadSignatureMiddleware::message($timestamp, $method, (string) parse_url($uri, PHP_URL_PATH), $body);
+        $this->assertNotSame('', $secretKey);
+
+        return [
+            'X-Client-Id' => $clientId,
+            'X-Timestamp' => $timestamp,
+            'X-Signature' => bin2hex(sodium_crypto_sign_detached($message, $secretKey)),
+        ];
+    }
 }

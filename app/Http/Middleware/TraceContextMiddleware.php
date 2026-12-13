@@ -14,6 +14,9 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final readonly class TraceContextMiddleware
 {
+    /** Atributo da requisição com o trace-id (lido pelo AdminAuditMiddleware). */
+    public const string TRACE_ID_ATTRIBUTE = 'trace_id';
+
     private const string TRACEPARENT = '/^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?$/';
 
     public function __construct(
@@ -29,6 +32,7 @@ final readonly class TraceContextMiddleware
 
         // Sobrescrito a cada requisição: no Octane o LogManager é compartilhado entre elas.
         $this->log->shareContext(['trace_id' => $traceId]);
+        $request->attributes->set(self::TRACE_ID_ATTRIBUTE, $traceId);
 
         $response = $next($request);
         $response->headers->set('X-Trace-Id', $traceId);

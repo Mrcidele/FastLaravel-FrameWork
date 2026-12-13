@@ -58,7 +58,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Ops | `app/Services/Ops/`, `app/DTOs/Ops/`, `app/Http/Resources/Ops/` | Saúde operacional (`OpsHealthService`); contrato em `docs/openapi.yaml` |
 | SDK | `sdk/php/src/` (`FastLaravel\LedgerSdk\`), `sdk/typescript/src/client.ts` | Clientes tipados da API; vetores de assinatura em `sdk/test-vectors/` |
 | Logging | `app/Logging/Ops/` | Processors do Monolog (`StructuredContextProcessor` do canal `json_structured`) |
-| Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload, `EnsureUserIsAdminMiddleware`) |
+| Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload HMAC/Ed25519, `EnsureUserIsAdminMiddleware`, `AdminAuditMiddleware` em `/ops/*`) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
 `LogicException`) e banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; SQLite tem
@@ -174,6 +174,14 @@ a repetição exata é contida pela `Idempotency-Key`. Nos testes use `Tests\Con
 (`VerifyPayloadSignatureMiddleware::SECRETS`): padrão `api` (`API_SIGNING_SECRET`) e `:deposits`
 (`DEPOSIT_WEBHOOK_SECRET`), para que quem tem o segredo dos clientes não consiga forjar depósitos. Nos testes,
 `postSigned(..., signer: 'deposits')`.
+Ed25519 (parceiros, `api_clients`: `id` UUID, `name`, `public_key_hex` (32 bytes em hex), `is_active`; cadastro direto
+no banco, só a chave pública fica no servidor): com o header `X-Client-Id` presente o middleware não usa HMAC (sem
+fallback): `X-Client-Id` precisa ser UUID (validado antes da query) de um cliente ativo
+(`ApiClientRepositoryInterface::findActivePublicKeyHex()`), `X-Timestamp` na mesma janela de 60s e `X-Signature` = hex
+(128) de `sodium_crypto_sign_detached()` da mesma mensagem `VerifyPayloadSignatureMiddleware::message()`, verificada com
+`sodium_crypto_sign_verify_detached()` (extensão `sodium`, no CI e nas imagens oficiais do PHP). Vale mesmo com
+`API_SIGNING_SECRET` vazio. Cliente inexistente/inativo, id malformado ou assinatura inválida → o mesmo 401. Só no perfil
+`api`: `X-Client-Id` no webhook `:deposits` → 401 (`api_clients` não tem escopo). Nos testes, `ed25519Headers()`.
 
 Cash-in (`POST /api/v1/webhooks/deposits`, sem `auth:sanctum`: a assinatura `:deposits` autentica o provedor):
 `ProcessDepositRequest` → `ProcessDepositDTO` → `ProcessDepositService`. Idempotência por `external_transaction_id`
@@ -210,6 +218,15 @@ Ops (`OpsController`, `GET /api/v1/ops/health`, `auth:sanctum` + `throttle:60,1,
 `DatabaseHealthRepositoryInterface::probe()` (`SELECT 1` no PDO de escrita e no de leitura; falha → `ok=false`, sem a
 mensagem do driver) → `OpsHealthResource`. Degradado (banco inacessível ou chave HMAC ativa ausente) → 503; o fallback
 PHP do motor e dead letters não degradam. Qualquer usuário autenticado vê o endpoint (o papel de administrador só protege o sharding).
+Audit log (`admin_audit_logs`: `id`, `actor_user_id` (sem FK: sobrevive ao usuário), `action` (nome da rota, senão
+`MÉTODO path`), `method`, `path`, `ip_address`, `trace_id`, `payload_hash` (sha256 hex do corpo bruto, nunca o corpo),
+`status_code`, `created_at`): imutável como o ledger, no Eloquent (`AdminAuditLog` lança `LogicException` em
+update/delete) e no banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; SQLite só UPDATE/DELETE).
+As rotas `/api/v1/ops/*` ficam num grupo `prefix('ops')` com `['auth:sanctum', AdminAuditMiddleware::class]` antes dos
+middlewares de cada rota: grava toda chamada autenticada depois da resposta (inclusive 403 do administrador, 422 e
+429; 401 não), com o trace-id do atributo `TraceContextMiddleware::TRACE_ID_ATTRIBUTE`, via
+`AdminAuditLogRepositoryInterface::record()`. Falha ao gravar não derruba a resposta (o health precisa responder com o
+banco fora): log `critical`. Rota nova em `/api/v1/ops/` entra no grupo (`AdminAuditLogTest` confere todas).
 OpenAPI: `docs/openapi.yaml` (3.1) é o contrato de todas as rotas, servido por `OpsController::openApi()` em
 `GET /api/v1/docs/openapi.yaml` (público fora de produção; em produção exige token Sanctum, checado no controller para
 não depender do ambiente no `route:cache`). Rota nova ou alterada exige atualizar o arquivo: `OpenApiDocsTest` falha se
@@ -474,7 +491,7 @@ e hash intermediário reescrito com as triggers derrubadas → `LedgerChainViola
 CI (`.github/workflows/ci.yml`, push em `main`/`claude/**` e pull requests; os demais workflows vêm do
 esqueleto do Laravel): job `rust` (matriz `ledger_engine`/`edge_gateway`, toolchain **1.85** igual ao Dockerfile,
 cache do Cargo, `cargo clippy --locked --all-targets -- -D warnings` e `cargo test --locked`) e job `laravel`
-(PHP 8.4 com `pdo_pgsql`, `ffi`, `pcntl`, `mbstring`, `bcmath`; service `postgres:16-alpine` com `pg_isready`;
+(PHP 8.4 com `pdo_pgsql`, `ffi`, `pcntl`, `mbstring`, `bcmath`, `sodium`; service `postgres:16-alpine` com `pg_isready`;
 `cargo build --release` do `ledger_engine`, `composer install`, validação do `docs/openapi.yaml`, Pint, PHPStan e `php artisan test --fail-on-skipped`
 contra o PostgreSQL, seguido de `finance:reconcile-wallets --sync` exigindo `motor: rust-ffi`). Variáveis `DB_*`
 do job prevalecem sobre o `<env>` do `phpunit.xml`. Como no PostgreSQL nenhum teste pode ser pulado, teste

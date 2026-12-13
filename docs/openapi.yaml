@@ -109,6 +109,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
@@ -236,6 +237,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
@@ -291,6 +293,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
@@ -336,6 +339,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
@@ -409,6 +413,7 @@ paths:
             format: uuid
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       responses:
         '200':
@@ -449,6 +454,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       responses:
         '201':
@@ -549,6 +555,7 @@ paths:
         - $ref: '#/components/parameters/IdempotencyKey'
         - $ref: '#/components/parameters/XTimestamp'
         - $ref: '#/components/parameters/XSignature'
+        - $ref: '#/components/parameters/XClientId'
         - $ref: '#/components/parameters/Traceparent'
       requestBody:
         required: true
@@ -594,7 +601,8 @@ paths:
       description: |
         Motor do ledger (Rust FFI ou fallback PHP), versão da chave HMAC ativa, fila do outbox e conexões de
         leitura/escrita do banco. Responde 503 quando algum item está degradado. Não expõe segredos nem
-        mensagens de erro do banco.
+        mensagens de erro do banco. Toda chamada autenticada a `/api/v1/ops/*` é gravada em `admin_audit_logs`
+        (imutável).
       security:
         - sanctum: []
       responses:
@@ -630,7 +638,8 @@ paths:
         Cria até `shards` sub-carteiras (`shard_index` 1..N, mesmo usuário e moeda) que passam a receber os
         créditos de transferências e depósitos, sorteados a cada operação para distribuir a contenção de linha.
         Idempotente: completa os shards que faltam e nunca remove nenhum. Exige `users.is_admin` (senão 403).
-        O saldo exibido em `GET /api/v1/wallet` é a soma da principal com os shards.
+        O saldo exibido em `GET /api/v1/wallet` é a soma da principal com os shards. Gravada em `admin_audit_logs`,
+        inclusive quando recusada (403/422/429).
       security:
         - sanctum: []
       parameters:
@@ -736,10 +745,24 @@ components:
       name: X-Signature
       in: header
       required: true
-      description: 'Hex de HMAC-SHA256("{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}", segredo).'
+      description: |
+        Mensagem "{X-Timestamp}.{MÉTODO}.{path}.{corpo bruto}". Sem `X-Client-Id`: hex de HMAC-SHA256(mensagem, segredo)
+        (64 caracteres). Com `X-Client-Id`: hex da assinatura Ed25519 destacada da mensagem (128 caracteres), verificada
+        com a chave pública do parceiro.
       schema:
         type: string
-        pattern: '^[0-9a-f]{64}$'
+        pattern: '^([0-9a-f]{64}|[0-9a-f]{128})$'
+    XClientId:
+      name: X-Client-Id
+      in: header
+      required: false
+      description: |
+        Parceiro em `api_clients` (ativo) que assina com Ed25519. Presente → a `X-Signature` é Ed25519, sem fallback
+        para HMAC; cliente inexistente, inativo ou assinatura inválida → 401 com a mesma mensagem. Não aceito no
+        webhook de depósitos.
+      schema:
+        type: string
+        format: uuid
     Traceparent:
       name: traceparent
       in: header

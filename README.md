@@ -261,8 +261,8 @@ Fluxo de uma transferência (`POST /api/v1/transfers`):
 | `GET /wallet` | `auth:sanctum`, `throttle:60,1,wallet` | `balance_cents` e `currency` da carteira principal do usuário (a do cadastro), somando os shards se houver. |
 | `GET /wallet/entries?type=credit\|debit&cursor=` | `auth:sanctum`, `throttle:60,1,wallet` | Extrato do mais recente para o mais antigo, 25 por página (`meta.next_cursor`). |
 | `PUT /wallet/limits` | assinatura, `auth:sanctum`, `throttle:10,1,limits` | Limites (`daily_limit_cents`, `nightly_limit_cents` 20h–6h, `single_tx_limit_cents`). Redução vale na hora; aumento fica em `pending` por 24h. Transferências e saques acima de um limite → 422; ≥ 3 débitos iguais (valor e destino) em 5 min → 429. |
-| `POST /ops/wallets/{walletId}/shard` | `auth:sanctum`, administrador (`users.is_admin`), `throttle:10,1,ops-shard` | Divide uma hot-wallet em `shards` sub-carteiras (padrão 8, máx. 64; 201 criou, 200 já existiam; 403 sem papel de administrador). Transferências e depósitos para ela passam a creditar um shard sorteado (`random_int`), distribuindo a contenção de linha. |
-| `GET /ops/health` | `auth:sanctum`, `throttle:60,1,ops` | Motor do ledger (`rust_ffi_loaded`, `engine`), versão da chave HMAC ativa, outbox `pending`/`failed` e conexões de escrita/leitura do banco. 503 se degradado (banco inacessível ou chave ativa ausente). |
+| `POST /ops/wallets/{walletId}/shard` | `auth:sanctum`, auditoria, administrador (`users.is_admin`), `throttle:10,1,ops-shard` | Divide uma hot-wallet em `shards` sub-carteiras (padrão 8, máx. 64; 201 criou, 200 já existiam; 403 sem papel de administrador). Transferências e depósitos para ela passam a creditar um shard sorteado (`random_int`), distribuindo a contenção de linha. |
+| `GET /ops/health` | `auth:sanctum`, auditoria, `throttle:60,1,ops` | Motor do ledger (`rust_ffi_loaded`, `engine`), versão da chave HMAC ativa, outbox `pending`/`failed` e conexões de escrita/leitura do banco. 503 se degradado (banco inacessível ou chave ativa ausente). |
 | `GET /docs/openapi.yaml` | público fora de produção; `auth:sanctum` em produção | Contrato OpenAPI 3.1 (`docs/openapi.yaml`). |
 | `GET /up` | — | Healthcheck público. |
 
@@ -454,7 +454,7 @@ As genéricas do Laravel (`APP_*`, `DB_*`, `REDIS_*`, `QUEUE_CONNECTION` etc.) e
 | `LEDGER_HMAC_CURRENT_VERSION` | `1` | Versão usada nos novos lançamentos. Nunca diminui. |
 | `LEDGER_ENGINE_NATIVE` | `true` | Usa o motor Rust via FFI quando disponível. |
 | `LEDGER_ENGINE_PATH` | `rust/ledger_engine/target/release/libledger_engine.so` | Caminho da biblioteca nativa. |
-| `API_SIGNING_SECRET` | obrigatória | Segredo do `X-Signature` nas rotas financeiras de escrita. Vazio recusa tudo com 401. |
+| `API_SIGNING_SECRET` | obrigatória | Segredo do `X-Signature` (HMAC) nas rotas financeiras de escrita. Vazio recusa o HMAC com 401. Parceiros com `X-Client-Id` assinam com Ed25519 (chave pública em `api_clients`) e não dependem dele. |
 | `DEPOSIT_WEBHOOK_SECRET` | vazio | Segredo do `X-Signature` do webhook de depósito (só o provedor de pagamentos o conhece). Vazio recusa depósitos com 401. |
 | `WEBHOOK_TARGET_URL` / `WEBHOOK_SIGNING_SECRET` | vazio | Destino e segredo dos webhooks. Sem eles, nada é enviado. |
 | `WEBHOOK_TIMEOUT` | `10` | Timeout, em segundos, da entrega de webhook. |

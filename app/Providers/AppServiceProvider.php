@@ -8,6 +8,8 @@ use App\Events\User\UserRegistered;
 use App\Listeners\Finance\CreateUserWalletListener;
 use App\Listeners\User\SendWelcomeNotificationListener;
 use App\Repositories\Contracts\AccountLimitRepositoryInterface;
+use App\Repositories\Contracts\AdminAuditLogRepositoryInterface;
+use App\Repositories\Contracts\ApiClientRepositoryInterface;
 use App\Repositories\Contracts\DatabaseHealthRepositoryInterface;
 use App\Repositories\Contracts\LedgerPartitionRepositoryInterface;
 use App\Repositories\Contracts\OutboxWebhookRepositoryInterface;
@@ -17,6 +19,8 @@ use App\Repositories\Contracts\TransferRepositoryInterface;
 use App\Repositories\Contracts\UserRepositoryInterface;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use App\Repositories\Eloquent\EloquentAccountLimitRepository;
+use App\Repositories\Eloquent\EloquentAdminAuditLogRepository;
+use App\Repositories\Eloquent\EloquentApiClientRepository;
 use App\Repositories\Eloquent\EloquentOutboxWebhookRepository;
 use App\Repositories\Eloquent\EloquentScheduledTransferRepository;
 use App\Repositories\Eloquent\EloquentTransactionPolicyRepository;
@@ -40,6 +44,8 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(UserRepositoryInterface::class, EloquentUserRepository::class);
+        $this->app->bind(ApiClientRepositoryInterface::class, EloquentApiClientRepository::class);
+        $this->app->bind(AdminAuditLogRepositoryInterface::class, EloquentAdminAuditLogRepository::class);
         $this->app->bind(WalletRepositoryInterface::class, EloquentWalletRepository::class);
         $this->app->bind(AccountLimitRepositoryInterface::class, EloquentAccountLimitRepository::class);
         $this->app->bind(TransactionPolicyRepositoryInterface::class, EloquentTransactionPolicyRepository::class);
