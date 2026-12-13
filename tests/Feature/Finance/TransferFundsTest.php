@@ -327,11 +327,12 @@ final class TransferFundsTest extends TestCase
     public function test_wallets_are_locked_in_ascending_order_regardless_of_argument_order(): void
     {
         $repository = $this->app->make(WalletRepositoryInterface::class);
-        $low = min($this->sender->user_id, $this->recipient->user_id);
-        $high = max($this->sender->user_id, $this->recipient->user_id);
+        [$low, $high] = $this->sender->user_id < $this->recipient->user_id
+            ? [$this->sender, $this->recipient]
+            : [$this->recipient, $this->sender];
 
-        $this->assertSame([$low, $high], array_keys($repository->findTwoForUpdateOrdered($high, $low)));
-        $this->assertSame([$low, $high], array_keys($repository->findTwoForUpdateOrdered($low, $high)));
+        $this->assertSame([$low->id, $high->id], array_keys($repository->lockInOrder([$high->id, $low->id])));
+        $this->assertSame([$low->id, $high->id], array_keys($repository->lockInOrder([$low->id, $high->id])));
     }
 
     public function test_ledger_entry_cannot_be_updated(): void

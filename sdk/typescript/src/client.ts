@@ -99,6 +99,18 @@ export interface Exchange {
     exchanged_at: string | null;
 }
 
+export interface WalletShards {
+    wallet_id: number;
+    user_id: number;
+    currency: string;
+    /** Saldo da carteira principal sozinha. */
+    balance_cents: number;
+    /** Principal + shards. */
+    consolidated_balance_cents: number;
+    created_shards: number;
+    shards: Array<{ wallet_id: number; shard_index: number; balance_cents: number }>;
+}
+
 export interface DatabaseConnectionStatus {
     ok: boolean;
     latency_ms: number | null;
@@ -311,6 +323,15 @@ export class LedgerEdgeClient {
             amount_cents: input.amount_cents,
             rate_micros: input.rate_micros,
         }, options);
+    }
+
+    /** Administrativo (token com is_admin): divide a carteira em até `shards` sub-carteiras; 200 = já existiam. */
+    async shardWallet(walletId: number, shards = 8, options: WriteOptions = {}): Promise<WriteResult<WalletShards>> {
+        if (!Number.isSafeInteger(walletId) || walletId < 1 || !Number.isSafeInteger(shards) || shards < 1) {
+            throw new TypeError('walletId e shards devem ser inteiros >= 1.');
+        }
+
+        return this.#write<WalletShards>(`/api/v1/ops/wallets/${walletId}/shard`, { shards }, options);
     }
 
     /** 503 com corpo de saúde não lança: devolve OpsHealth com status "degraded". */

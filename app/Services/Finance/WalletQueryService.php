@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Finance;
 
 use App\DTOs\Finance\ListLedgerEntriesDTO;
+use App\DTOs\Finance\WalletSummaryDTO;
 use App\Models\LedgerEntry;
 use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
@@ -19,7 +20,17 @@ final readonly class WalletQueryService
         private WalletRepositoryInterface $walletRepository,
     ) {}
 
-    public function findForUser(int $userId): Wallet
+    /**
+     * Saldo consolidado da carteira principal: ela + seus shards.
+     */
+    public function summaryForUser(int $userId): WalletSummaryDTO
+    {
+        $wallet = $this->findForUser($userId);
+
+        return new WalletSummaryDTO($wallet->id, $this->walletRepository->consolidatedBalance($wallet->id), $wallet->currency);
+    }
+
+    private function findForUser(int $userId): Wallet
     {
         return $this->walletRepository->findByUserId($userId)
             ?? throw (new ModelNotFoundException)->setModel(Wallet::class);

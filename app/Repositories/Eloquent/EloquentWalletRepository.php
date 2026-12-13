@@ -12,6 +12,7 @@ use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 use App\Services\Rust\RustLedgerBridge;
 use Illuminate\Contracts\Pagination\CursorPaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
 final readonly class EloquentWalletRepository implements WalletRepositoryInterface
@@ -24,23 +25,86 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
 
     public function findByUserIdForUpdate(int $userId, ?string $currency = null): ?Wallet
     {
-        return $this->model->newQuery()
-            ->where('user_id', $userId)
-            ->when($currency !== null, static fn ($query) => $query->where('currency', $currency))
-            ->orderBy('id')
-            ->lockForUpdate()
-            ->first();
+        return $this->topLevel($userId, $currency)->lockForUpdate()->first();
     }
 
     public function findByUserId(int $userId): ?Wallet
     {
-        return $this->model->newQuery()->where('user_id', $userId)->orderBy('id')->first();
+        return $this->topLevel($userId)->first();
+    }
+
+    public function consolidatedBalance(int $walletId): int
+    {
+        return (int) $this->model->newQuery()
+            ->where(static fn ($query) => $query->whereKey($walletId)->orWhere('parent_wallet_id', $walletId))
+            ->sum('balance_cents');
+    }
+
+    public function findCreditTargetForUpdate(int $userId, string $currency): ?Wallet
+    {
+        $wallet = $this->topLevel($userId, $currency)->first(['id']);
+        if ($wallet === null) {
+            return null;
+        }
+
+        return $this->findByIdForUpdate($this->pickCreditTarget($wallet->id));
+    }
+
+    public function findTransferWalletsForUpdate(int $fromUserId, int $toUserId): array
+    {
+        $from = $this->topLevel($fromUserId)->value('id');
+        $to = $this->topLevel($toUserId)->value('id');
+
+        $toTarget = $to === null ? null : $this->pickCreditTarget((int) $to);
+        $locked = $this->lockInOrder(array_values(array_filter([$from === null ? null : (int) $from, $toTarget])));
+
+        return [
+            'from' => $from === null ? null : ($locked[(int) $from] ?? null),
+            'to' => $toTarget === null ? null : ($locked[$toTarget] ?? null),
+        ];
+    }
+
+    public function lockInOrder(array $walletIds): array
+    {
+        return $this->model->newQuery()
+            ->whereKey($walletIds)
+            ->orderBy('user_id')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('id')
+            ->all();
+    }
+
+    public function findByIdForUpdate(int $walletId): ?Wallet
+    {
+        return $this->model->newQuery()->whereKey($walletId)->lockForUpdate()->first();
+    }
+
+    public function findShards(int $parentWalletId): array
+    {
+        return array_values($this->model->newQuery()
+            ->where('parent_wallet_id', $parentWalletId)
+            ->orderBy('shard_index')
+            ->get()
+            ->all());
+    }
+
+    public function createShard(Wallet $parent, int $shardIndex): Wallet
+    {
+        return $this->model->newQuery()->create([
+            'user_id' => $parent->user_id,
+            'currency' => $parent->currency,
+            'parent_wallet_id' => $parent->id,
+            'shard_index' => $shardIndex,
+        ]);
     }
 
     public function findByUserIdAndCurrenciesForUpdate(int $userId, array $currencies): array
     {
         return $this->model->newQuery()
             ->where('user_id', $userId)
+            ->whereNull('parent_wallet_id')
             ->whereIn('currency', $currencies)
             ->orderBy('id')
             ->lockForUpdate()
@@ -51,43 +115,45 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
 
     public function paginateLedgerEntries(int $walletId, ?EntryType $type = null, int $perPage = 25, ?string $cursor = null): CursorPaginator
     {
+        $walletIds = $this->model->newQuery()->where('parent_wallet_id', $walletId)->pluck('id')->prepend($walletId)->all();
+
         return $this->ledgerEntry->newQuery()
             ->select(['id', 'reference_id', 'type', 'amount_cents', 'balance_after_cents', 'description', 'created_at'])
-            ->where('wallet_id', $walletId)
+            ->whereIn('wallet_id', $walletIds)
             ->when($type !== null, static fn ($query) => $query->where('type', $type))
             ->orderByDesc('id')
             ->cursorPaginate($perPage, ['*'], 'cursor', $cursor);
     }
 
-    public function findUserIdByWalletId(int $walletId): int
-    {
-        return (int) $this->model->newQuery()->whereKey($walletId)->valueOrFail('user_id');
-    }
-
     public function firstOrCreateForUser(int $userId, string $currency): Wallet
     {
-        // firstOrCreate usa createOrFirst: uma corrida na constraint unique(user_id, currency) devolve a existente.
-        return $this->model->newQuery()->firstOrCreate(['user_id' => $userId, 'currency' => $currency]);
+        // firstOrCreate usa createOrFirst: uma corrida na constraint unique(user_id, currency, shard_index)
+        // devolve a existente. shard_index 0 = carteira de topo (nunca um shard).
+        return $this->model->newQuery()->firstOrCreate(['user_id' => $userId, 'currency' => $currency, 'shard_index' => 0]);
     }
 
-    public function findTwoForUpdateOrdered(int $firstUserId, int $secondUserId): array
+    /**
+     * Carteiras de topo (sem shards) do usuário, da mais antiga para a mais nova; a primeira é a principal.
+     *
+     * @return Builder<Wallet>
+     */
+    private function topLevel(int $userId, ?string $currency = null): Builder
     {
-        $ids = [$firstUserId, $secondUserId];
-        sort($ids);
-
-        // Carteira principal = a de menor id de cada usuário.
-        $primaryIds = $this->model->newQuery()->toBase()
-            ->selectRaw('MIN(id)')
-            ->whereIn('user_id', $ids)
-            ->groupBy('user_id');
-
         return $this->model->newQuery()
-            ->whereIn('id', $primaryIds)
-            ->orderBy('user_id')
-            ->lockForUpdate()
-            ->get()
-            ->keyBy('user_id')
-            ->all();
+            ->where('user_id', $userId)
+            ->whereNull('parent_wallet_id')
+            ->when($currency !== null, static fn ($query) => $query->where('currency', $currency))
+            ->orderBy('id');
+    }
+
+    /**
+     * Shard sorteado (random_int, distribuição uniforme) da carteira; sem shards, a própria carteira.
+     */
+    private function pickCreditTarget(int $walletId): int
+    {
+        $shardIds = $this->model->newQuery()->where('parent_wallet_id', $walletId)->pluck('id')->map(static fn ($id): int => (int) $id)->values()->all();
+
+        return $shardIds === [] ? $walletId : $shardIds[random_int(0, count($shardIds) - 1)];
     }
 
     public function appendLedgerEntry(

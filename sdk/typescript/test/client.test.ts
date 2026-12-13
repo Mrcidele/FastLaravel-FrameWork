@@ -152,6 +152,24 @@ test('câmbio envia campos inteiros em ordem fixa e assinados; createWallet com 
     assert.equal(wallet.sent[0]?.body, '{"currency":"USD"}');
 });
 
+test('shardWallet assina { shards } no path da carteira; ids inválidos nem saem', async () => {
+    const shardsData = {
+        wallet_id: 7, user_id: 3, currency: 'BRL', balance_cents: 0, consolidated_balance_cents: 0, created_shards: 8,
+        shards: [{ wallet_id: 8, shard_index: 1, balance_cents: 0 }],
+    };
+    const { client, sent } = fake(201, { data: shardsData });
+
+    const result = await client.shardWallet(7);
+
+    assert.equal(result.replayed, false);
+    assert.equal(result.data.created_shards, 8);
+    assert.equal(sent[0]?.url, 'http://edge.test/api/v1/ops/wallets/7/shard');
+    assert.equal(sent[0]?.body, '{"shards":8}');
+    await assert.rejects(client.shardWallet(0), TypeError);
+    await assert.rejects(client.shardWallet(7, 1.5), TypeError);
+    assert.equal(sent.length, 1);
+});
+
 test('erros tipados por status', async () => {
     const cases: Array<[number, Record<string, string>, unknown, typeof LedgerEdgeError]> = [
         [401, {}, { message: 'Assinatura inválida.' }, AuthenticationError],

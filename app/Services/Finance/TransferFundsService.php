@@ -56,7 +56,9 @@ final readonly class TransferFundsService
 
         try {
             return DB::transaction(function () use ($dto, $toUserId): TransferResultDTO {
-                $wallets = $this->walletRepository->findTwoForUpdateOrdered($dto->fromUserId, $toUserId);
+                // Remetente: carteira principal. Destinatário: um shard sorteado, se a carteira tiver shards
+                // (hot-wallet), para que créditos concorrentes não disputem a mesma linha.
+                $wallets = $this->walletRepository->findTransferWalletsForUpdate($dto->fromUserId, $toUserId);
 
                 // Rechecagem com as carteiras travadas: uma requisição concorrente com a mesma chave
                 // pode ter concluído enquanto esta aguardava o lock.
@@ -65,9 +67,9 @@ final readonly class TransferFundsService
                     return $existing;
                 }
 
-                $from = $wallets[$dto->fromUserId] ?? throw new WalletNotFoundException('Carteira de origem não encontrada.');
+                $from = $wallets['from'] ?? throw new WalletNotFoundException('Carteira de origem não encontrada.');
                 // Por chave, "sem carteira" responde igual a "chave inexistente" (sem enumeração de contas).
-                $to = $wallets[$toUserId] ?? throw ($dto->toKey === null
+                $to = $wallets['to'] ?? throw ($dto->toKey === null
                     ? new WalletNotFoundException('Carteira de destino não encontrada.')
                     : new InvalidRecipientKeyException);
 

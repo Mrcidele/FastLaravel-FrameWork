@@ -38,8 +38,9 @@ final readonly class ProcessDepositService
 
         try {
             return DB::transaction(function () use ($dto): DepositResultDTO {
-                // Multi-moeda: o depósito credita a carteira do usuário na moeda informada.
-                $wallet = $this->walletRepository->findByUserIdForUpdate($dto->userId, $dto->currency)
+                // Multi-moeda: o depósito credita a carteira do usuário na moeda informada (ou um shard
+                // sorteado dela, se for uma hot-wallet com shards).
+                $wallet = $this->walletRepository->findCreditTargetForUpdate($dto->userId, $dto->currency)
                     ?? throw new WalletNotFoundException('Carteira de destino não encontrada para a moeda do depósito.');
 
                 // Rechecagem com a carteira travada: uma reentrega concorrente pode ter concluído antes.

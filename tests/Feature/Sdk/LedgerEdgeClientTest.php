@@ -160,6 +160,23 @@ final class LedgerEdgeClientTest extends TestCase
         $this->assertSame(['to_currency'], array_keys($e->errors));
     }
 
+    public function test_admin_shards_a_wallet_through_the_real_api(): void
+    {
+        $e = $this->catch(fn () => $this->client()->shardWallet($this->recipient->id, 2));
+        $this->assertSame(LedgerEdgeException::class, $e::class);
+        $this->assertSame(403, $e->status);
+
+        $this->sender->user()->firstOrFail()->forceFill(['is_admin' => true])->save();
+        $result = $this->client()->shardWallet($this->recipient->id, 2);
+        $this->assertFalse($result->replayed);
+        $this->assertSame(2, $result->data->createdShards);
+        $this->assertSame([1, 2], array_map(static fn ($shard): int => $shard->shardIndex, $result->data->shards));
+        $this->assertTrue($this->client()->shardWallet($this->recipient->id, 2)->replayed, 'nada a criar → 200');
+
+        $this->client()->transfer(TransferInput::toUser($this->recipient->user_id, 700, 'x'));
+        $this->assertSame(700, $this->client($this->recipient)->getWallet()->balanceCents, 'saldo consolidado com os shards');
+    }
+
     public function test_typed_errors_from_the_real_api(): void
     {
         $client = $this->client();

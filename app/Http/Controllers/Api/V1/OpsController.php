@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Http\Requests\Ops\ShardWalletRequest;
 use App\Http\Resources\Ops\OpsHealthResource;
+use App\Http\Resources\Ops\WalletShardsResource;
 use App\Services\Ops\OpsHealthService;
+use App\Services\Ops\ShardWalletService;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\JsonResponse;
@@ -26,6 +29,13 @@ final readonly class OpsController
         $health = $service->check();
 
         return OpsHealthResource::make($health)->response()->setStatusCode($health->isHealthy() ? 200 : 503);
+    }
+
+    public function shardWallet(ShardWalletRequest $request, ShardWalletService $service): JsonResponse
+    {
+        $result = $service->execute($request->toDto());
+
+        return WalletShardsResource::make($result)->response()->setStatusCode($result->createdCount > 0 ? 201 : 200);
     }
 
     /**

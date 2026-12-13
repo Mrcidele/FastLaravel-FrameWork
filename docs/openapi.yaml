@@ -68,7 +68,7 @@ paths:
     get:
       tags: [Wallet]
       operationId: showWallet
-      summary: Saldo da carteira do usuário autenticado
+      summary: Saldo da carteira do usuário autenticado (principal + shards)
       security:
         - sanctum: []
       parameters:
@@ -466,6 +466,64 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/OpsHealth'
+
+  /api/v1/ops/wallets/{walletId}/shard:
+    post:
+      tags: [Ops]
+      operationId: shardWallet
+      summary: Divide uma hot-wallet em sub-carteiras (administrador)
+      description: |
+        Cria até `shards` sub-carteiras (`shard_index` 1..N, mesmo usuário e moeda) que passam a receber os
+        créditos de transferências e depósitos, sorteados a cada operação para distribuir a contenção de linha.
+        Idempotente: completa os shards que faltam e nunca remove nenhum. Exige `users.is_admin` (senão 403).
+        O saldo exibido em `GET /api/v1/wallet` é a soma da principal com os shards.
+      security:
+        - sanctum: []
+      parameters:
+        - name: walletId
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShardWalletRequest'
+      responses:
+        '201':
+          description: Shards criados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WalletShards'
+        '200':
+          description: A carteira já tinha os shards pedidos; nada foi criado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WalletShards'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /api/v1/docs/openapi.yaml:
     get:
@@ -948,6 +1006,45 @@ components:
         requested_at:
           $ref: '#/components/schemas/Timestamp'
 
+    ShardWalletRequest:
+      type: object
+      properties:
+        shards:
+          type: integer
+          minimum: 1
+          maximum: 64
+          default: 8
+    WalletShards:
+      type: object
+      required: [wallet_id, user_id, currency, balance_cents, consolidated_balance_cents, created_shards, shards]
+      properties:
+        wallet_id:
+          type: integer
+        user_id:
+          type: integer
+        currency:
+          $ref: '#/components/schemas/Currency'
+        balance_cents:
+          type: integer
+          description: Saldo da carteira principal sozinha.
+        consolidated_balance_cents:
+          type: integer
+          description: Principal + shards.
+        created_shards:
+          type: integer
+        shards:
+          type: array
+          items:
+            type: object
+            required: [wallet_id, shard_index, balance_cents]
+            properties:
+              wallet_id:
+                type: integer
+              shard_index:
+                type: integer
+                minimum: 1
+              balance_cents:
+                type: integer
     DatabaseConnectionStatus:
       type: object
       required: [ok, latency_ms]

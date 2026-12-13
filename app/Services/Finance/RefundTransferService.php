@@ -64,12 +64,12 @@ final readonly class RefundTransferService
             );
         }
 
-        // Mesma ordem global de travamento da transferência (user_id crescente).
-        $recipientUserId = $this->walletRepository->findUserIdByWalletId($transfer->to_wallet_id);
-        $wallets = $this->walletRepository->findTwoForUpdateOrdered($dto->actorUserId, $recipientUserId);
+        // Exatamente as carteiras da transferência (o crédito pode ter caído num shard do destinatário),
+        // na ordem global de travamento (user_id, id).
+        $wallets = $this->walletRepository->lockInOrder([$transfer->from_wallet_id, $transfer->to_wallet_id]);
 
-        $sender = $wallets[$dto->actorUserId] ?? throw new WalletNotFoundException('Carteira de origem não encontrada.');
-        $recipient = $wallets[$recipientUserId] ?? throw new WalletNotFoundException('Carteira de destino não encontrada.');
+        $sender = $wallets[$transfer->from_wallet_id] ?? throw new WalletNotFoundException('Carteira de origem não encontrada.');
+        $recipient = $wallets[$transfer->to_wallet_id] ?? throw new WalletNotFoundException('Carteira de destino não encontrada.');
 
         if ($recipient->balance_cents < $transfer->amount_cents) {
             throw new InsufficientFundsException('Saldo insuficiente na carteira de destino para o estorno.');

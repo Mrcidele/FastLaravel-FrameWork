@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\TransferController;
 use App\Http\Controllers\Api\V1\UserController;
 use App\Http\Controllers\Api\V1\WalletController;
 use App\Http\Controllers\Api\V1\WithdrawalController;
+use App\Http\Middleware\EnsureUserIsAdminMiddleware;
 use App\Http\Middleware\VerifyPayloadSignatureMiddleware;
 use Illuminate\Support\Facades\Route;
 
@@ -52,6 +53,12 @@ Route::prefix('v1')->group(function (): void {
     Route::get('/ops/health', [OpsController::class, 'health'])
         ->middleware(['auth:sanctum', 'throttle:60,1,ops'])
         ->name('api.v1.ops.health');
+
+    // Administrativa: divide uma hot-wallet em sub-carteiras que recebem os créditos.
+    Route::post('/ops/wallets/{walletId}/shard', [OpsController::class, 'shardWallet'])
+        ->whereNumber('walletId')
+        ->middleware(['auth:sanctum', EnsureUserIsAdminMiddleware::class, 'throttle:10,1,ops-shard'])
+        ->name('api.v1.ops.wallets.shard');
 
     // Pública fora de produção; em produção o controller exige token Sanctum.
     Route::get('/docs/openapi.yaml', [OpsController::class, 'openApi'])->name('api.v1.docs.openapi');

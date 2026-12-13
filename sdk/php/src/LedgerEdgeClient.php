@@ -22,6 +22,7 @@ use FastLaravel\LedgerSdk\Models\Refund;
 use FastLaravel\LedgerSdk\Models\Transfer;
 use FastLaravel\LedgerSdk\Models\TransferInput;
 use FastLaravel\LedgerSdk\Models\Wallet;
+use FastLaravel\LedgerSdk\Models\WalletShards;
 use FastLaravel\LedgerSdk\Models\Withdrawal;
 use FastLaravel\LedgerSdk\Models\WithdrawalInput;
 use FastLaravel\LedgerSdk\Models\WriteResult;
@@ -133,6 +134,23 @@ final readonly class LedgerEdgeClient
         $response = $this->send('POST', '/api/v1/wallets/exchange', $input->toPayload(), $key, $traceparent);
 
         return new WriteResult(Exchange::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
+    }
+
+    /**
+     * Administrativo (token de usuário com is_admin): divide a carteira em até $shards sub-carteiras.
+     * 200 (replayed = true) quando ela já tinha os shards pedidos.
+     *
+     * @return WriteResult<WalletShards>
+     */
+    public function shardWallet(int $walletId, int $shards = 8, ?string $idempotencyKey = null, ?string $traceparent = null): WriteResult
+    {
+        if ($walletId < 1 || $shards < 1) {
+            throw new InvalidArgumentException('walletId e shards devem ser >= 1.');
+        }
+        $key = $idempotencyKey ?? self::uuidV4();
+        $response = $this->send('POST', "/api/v1/ops/wallets/{$walletId}/shard", ['shards' => $shards], $key, $traceparent);
+
+        return new WriteResult(WalletShards::fromArray($this->data($response)), $response->status() === 200, $key, self::traceId($response));
     }
 
     /**

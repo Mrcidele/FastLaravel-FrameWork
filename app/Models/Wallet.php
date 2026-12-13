@@ -13,9 +13,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
  * O saldo (balance_cents) e a âncora da cadeia (last_entry_hash) não são fillable:
- * só mudam via lançamento no ledger.
+ * só mudam via lançamento no ledger. Shard = sub-carteira de uma hot-wallet (parent_wallet_id
+ * preenchido, shard_index 1..N); a principal tem parent_wallet_id nulo e shard_index 0.
+ *
+ * @property int|null $parent_wallet_id
+ * @property int $shard_index
  */
-#[Fillable(['user_id', 'currency'])]
+#[Fillable(['user_id', 'currency', 'parent_wallet_id', 'shard_index'])]
 class Wallet extends Model
 {
     /** @use HasFactory<WalletFactory> */
@@ -30,6 +34,8 @@ class Wallet extends Model
         'currency' => 'BRL',
         'balance_cents' => 0,
         'last_entry_hash' => null,
+        'parent_wallet_id' => null,
+        'shard_index' => 0,
     ];
 
     /**
@@ -40,6 +46,8 @@ class Wallet extends Model
         return [
             'user_id' => 'int',
             'balance_cents' => 'int',
+            'parent_wallet_id' => 'int',
+            'shard_index' => 'int',
         ];
     }
 
@@ -49,6 +57,22 @@ class Wallet extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    /**
+     * @return BelongsTo<Wallet, $this>
+     */
+    public function parent(): BelongsTo
+    {
+        return $this->belongsTo(Wallet::class, 'parent_wallet_id');
+    }
+
+    /**
+     * @return HasMany<Wallet, $this>
+     */
+    public function shards(): HasMany
+    {
+        return $this->hasMany(Wallet::class, 'parent_wallet_id');
     }
 
     /**

@@ -6,6 +6,7 @@ namespace App\Services\Finance;
 
 use App\DTOs\Finance\CreateWalletDTO;
 use App\DTOs\Finance\CreateWalletResultDTO;
+use App\DTOs\Finance\WalletSummaryDTO;
 use App\Repositories\Contracts\WalletRepositoryInterface;
 
 /**
@@ -22,6 +23,8 @@ final readonly class CreateWalletService
     {
         $wallet = $this->walletRepository->firstOrCreateForUser($dto->userId, $dto->currency->value);
 
-        return new CreateWalletResultDTO($wallet, created: $wallet->wasRecentlyCreated);
+        $summary = new WalletSummaryDTO($wallet->id, $this->walletRepository->consolidatedBalance($wallet->id), $wallet->currency);
+
+        return new CreateWalletResultDTO($summary, created: $wallet->wasRecentlyCreated);
     }
 }

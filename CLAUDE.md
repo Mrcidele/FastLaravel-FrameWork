@@ -58,7 +58,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Ops | `app/Services/Ops/`, `app/DTOs/Ops/`, `app/Http/Resources/Ops/` | Saúde operacional (`OpsHealthService`); contrato em `docs/openapi.yaml` |
 | SDK | `sdk/php/src/` (`FastLaravel\LedgerSdk\`), `sdk/typescript/src/client.ts` | Clientes tipados da API; vetores de assinatura em `sdk/test-vectors/` |
 | Logging | `app/Logging/Ops/` | Processors do Monolog (`StructuredContextProcessor` do canal `json_structured`) |
-| Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload) |
+| Middleware | `app/Http/Middleware/` | Globais em `bootstrap/app.php` (Trace Context, Security Headers) ou por rota (assinatura de payload, `EnsureUserIsAdminMiddleware`) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
 `LogicException`) e banco (triggers `BEFORE UPDATE/DELETE`, e `BEFORE TRUNCATE` no PostgreSQL; SQLite tem
@@ -66,7 +66,7 @@ as de UPDATE/DELETE; em outros drivers só a camada Eloquent protege). O saldo s
 `WalletRepositoryInterface::appendLedgerEntry()` dentro de transação, com carteiras travadas
 (`lockForUpdate`) sempre em ordem crescente de `user_id` e mesma moeda. A carteira BRL é criada
 pelo `CreateUserWalletListener` (fila) ao receber `UserRegistered` (só se o usuário ainda não tiver carteira).
-Multi-moeda: `unique(user_id, currency)` em `wallets` (migration `make_wallets_unique_per_currency`), moedas em
+Multi-moeda: uma carteira de topo por (`user_id`, `currency`) (hoje `unique(user_id, currency, shard_index)`, ver shards abaixo), moedas em
 `App\Enums\Finance\Currency` (`BRL`, `USD`, `EUR`). `POST /api/v1/wallets` (`auth:sanctum` + `throttle:10,1,wallets`;
 `CreateWalletRequest` → `CreateWalletDTO` → `CreateWalletService` → `WalletResource`) abre carteira com saldo zero; idempotente
 por moeda (`firstOrCreateForUser`): nova → 201, já existente → 200 inalterada. Carteira principal = a de menor `id` (a do
@@ -88,7 +88,8 @@ Transferências: cada transferência grava um registro em `transfers` (status `P
 transação dos lançamentos. Mudança de status só via `TransferRepositoryInterface`, validada por
 `PaymentStatus::canTransitionTo()` (transição inválida → `InvalidTransferStateException`, HTTP 409).
 Estorno (`POST /api/v1/transfers/{referenceId}/refund`, só o remetente): trava a linha da
-transferência e depois as carteiras (ordem crescente de `user_id`), exige saldo do destinatário e
+transferência e depois exatamente as carteiras gravadas nela (`from_wallet_id`/`to_wallet_id`, via `lockInOrder()`, ordem
+(`user_id`, `id`); o `to_wallet_id` pode ser um shard), exige saldo nessa carteira do destinatário e
 grava novo par DEBIT/CREDIT com `reference_id` próprio (`refund_reference_id`).
 Destino por chave: `to_key` (alternativa exclusiva ao `to_user_id`, `prohibits`) é normalizado em
 `TransferFundsRequest::prepareForValidation()` (com `@`: trim + minúsculas; senão só dígitos, 10–13) e validado
@@ -97,7 +98,24 @@ via `UserRepositoryInterface::findByKey()` (telefone compartilhado é ambíguo �
 chave inexistente, ambígua ou sem carteira → `InvalidRecipientKeyException` (422, mensagem única, sem
 enumeração). A resposta traz `to_key` no lugar de `to_user_id`.
 Ordem global de locks: `transfers` (quando houver) → `wallets` por (`user_id`, `id`) crescente (o câmbio trava só
-carteiras de um usuário, por `id`).
+carteiras de um usuário, por `id`; a transferência trava a principal do remetente e o destino de crédito do destinatário
+numa única query `lockInOrder()`).
+Sharding de hot-wallets (migration `add_shards_to_wallets_table`): `wallets.parent_wallet_id` (FK nullable para `wallets`,
+indexada) e `shard_index` (`unsignedSmallInteger`, 0 na carteira de topo, 1..N nos shards); unicidade
+`unique(user_id, currency, shard_index)`. Shard = sub-carteira com o mesmo usuário e moeda, saldo e cadeia HMAC próprios
+(a reconciliação os audita como qualquer carteira). Toda busca de carteira por usuário filtra `parent_wallet_id IS NULL`
+(`topLevel()`). `POST /api/v1/ops/wallets/{walletId}/shard` (`auth:sanctum` + `EnsureUserIsAdminMiddleware` +
+`throttle:10,1,ops-shard`; `ShardWalletRequest` (`shards` 1–64, padrão 8; `wallet_id` vem da rota) → `ShardWalletDTO` →
+`App\Services\Ops\ShardWalletService` → `WalletShardsResource`): trava a carteira, shard de shard → 422
+(`InvalidShardingException`), inexistente → 404, cria os shards que faltam até N (nunca remove): criou → 201, nada → 200.
+Créditos: `findTransferWalletsForUpdate()` (transferência) e `findCreditTargetForUpdate()` (depósito) sorteiam com
+`random_int` um shard da carteira de destino, se houver, e travam só ele (a linha da principal não entra na disputa);
+`transfers.to_wallet_id` grava o shard. Saldo: `GET /api/v1/wallet` e `POST /api/v1/wallets` devolvem
+`consolidatedBalance()` (principal + shards, `SUM` numa única instrução; `WalletSummaryDTO`) e o extrato lista os lançamentos
+da principal e dos shards (`balance_after_cents` é o de cada sub-carteira). Débitos (transferência, saque, câmbio) e o
+crédito do câmbio usam só a carteira principal: o saldo acumulado nos shards ainda não é varrido para ela.
+Administrador: `users.is_admin` (boolean, padrão false, fora do `#[Fillable]`: só muda direto no banco);
+`EnsureUserIsAdminMiddleware` → 403 `Acesso restrito a administradores.`
 Tipos de atributos com cast (enums, datas) são declarados com `@property` no Model para o Larastan.
 
 Webhooks (Transactional Outbox): `TransferFundsService` e `RefundTransferService` gravam em `outbox_webhooks`
@@ -152,7 +170,7 @@ Ops (`OpsController`, `GET /api/v1/ops/health`, `auth:sanctum` + `throttle:60,1,
 `OutboxWebhookRepositoryInterface::countByStatus()` (`pending`/`failed`; índice em `outbox_webhooks.status`) e
 `DatabaseHealthRepositoryInterface::probe()` (`SELECT 1` no PDO de escrita e no de leitura; falha → `ok=false`, sem a
 mensagem do driver) → `OpsHealthResource`. Degradado (banco inacessível ou chave HMAC ativa ausente) → 503; o fallback
-PHP do motor e dead letters não degradam. Não há papel de administrador: qualquer usuário autenticado vê o endpoint.
+PHP do motor e dead letters não degradam. Qualquer usuário autenticado vê o endpoint (o papel de administrador só protege o sharding).
 OpenAPI: `docs/openapi.yaml` (3.1) é o contrato de todas as rotas, servido por `OpsController::openApi()` em
 `GET /api/v1/docs/openapi.yaml` (público fora de produção; em produção exige token Sanctum, checado no controller para
 não depender do ambiente no `route:cache`). Rota nova ou alterada exige atualizar o arquivo: `OpenApiDocsTest` falha se
@@ -304,7 +322,7 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
   - `LedgerEdgeClient` é `final readonly` sobre `Illuminate\Http\Client\Factory`, sem seguir redirects, com timeout.
   - Métodos: `getWallet()`, `listEntries(?EntryType, ?cursor)`, `transfer(TransferInput::toUser()|toKey())`,
     `refundTransfer()`, `requestWithdrawal(WithdrawalInput)`, `createWallet(currency)`,
-    `exchangeCurrency(ExchangeInput)` e `getOpsHealth()`. As escritas devolvem
+    `exchangeCurrency(ExchangeInput)`, `shardWallet(walletId, shards)` (token de administrador) e `getOpsHealth()`. As escritas devolvem
     `WriteResult<T>` (`data`, `replayed`, `idempotencyKey`, `traceId`).
   - Modelos `final readonly` com `fromArray()` validado por `Models\Json`: campo fora do contrato →
     `UnexpectedResponseException`.

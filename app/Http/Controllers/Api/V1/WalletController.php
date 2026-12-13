@@ -27,7 +27,7 @@ final readonly class WalletController
     {
         $user = $request->user() ?? throw new AuthenticationException;
 
-        return WalletResource::make($service->findForUser($user->id));
+        return WalletResource::make($service->summaryForUser($user->id));
     }
 
     public function store(CreateWalletRequest $request, CreateWalletService $service): JsonResponse
