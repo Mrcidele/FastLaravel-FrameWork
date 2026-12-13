@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Repositories\Contracts;
 
+use App\DTOs\Finance\LedgerChainEntryDTO;
 use App\DTOs\Finance\WalletBalanceSnapshotDTO;
 use App\Enums\Finance\EntryType;
 use App\Models\LedgerEntry;
@@ -31,7 +32,8 @@ interface WalletRepositoryInterface
     public function findTwoForUpdateOrdered(int $firstUserId, int $secondUserId): array;
 
     /**
-     * Cria o lançamento imutável e atualiza o saldo da carteira (deve rodar dentro de transação).
+     * Cria o lançamento imutável, assinado com HMAC encadeado ao anterior da carteira, e atualiza
+     * saldo e âncora da cadeia (deve rodar dentro de transação, com a carteira travada).
      */
     public function appendLedgerEntry(
         Wallet $wallet,
@@ -51,4 +53,12 @@ interface WalletRepositoryInterface
      * @param  callable(list<WalletBalanceSnapshotDTO>): void  $callback
      */
     public function chunkByIdForReconciliation(int $chunkSize, callable $callback): void;
+
+    /**
+     * Percorre em ordem de id os lançamentos da carteira até $upToEntryId (inclusive).
+     * O callback devolve false para interromper.
+     *
+     * @param  callable(list<LedgerChainEntryDTO>): bool  $callback
+     */
+    public function chunkLedgerChain(int $walletId, int $upToEntryId, int $chunkSize, callable $callback): void;
 }

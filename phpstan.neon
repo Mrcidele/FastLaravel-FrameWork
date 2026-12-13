@@ -5,3 +5,5 @@ parameters:
     level: 8
     paths:
         - app/
+    stubFiles:
+        - stubs/ffi_ledger_engine.stub

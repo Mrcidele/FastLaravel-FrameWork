@@ -12,7 +12,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * O saldo (balance_cents) não é fillable: só muda via lançamento no ledger.
+ * O saldo (balance_cents) e a âncora da cadeia (last_entry_hash) não são fillable:
+ * só mudam via lançamento no ledger.
  */
 #[Fillable(['user_id', 'currency'])]
 class Wallet extends Model
@@ -28,6 +29,7 @@ class Wallet extends Model
     protected $attributes = [
         'currency' => 'BRL',
         'balance_cents' => 0,
+        'last_entry_hash' => null,
     ];
 
     /**

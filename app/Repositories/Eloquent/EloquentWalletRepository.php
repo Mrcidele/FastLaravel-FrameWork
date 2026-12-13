@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Repositories\Eloquent;
 
+use App\DTOs\Finance\LedgerChainEntryDTO;
 use App\DTOs\Finance\WalletBalanceSnapshotDTO;
 use App\Enums\Finance\EntryType;
 use App\Models\LedgerEntry;
 use App\Models\Wallet;
 use App\Repositories\Contracts\WalletRepositoryInterface;
+use App\Services\Rust\RustLedgerBridge;
 use Illuminate\Support\Collection;
 
 final readonly class EloquentWalletRepository implements WalletRepositoryInterface
@@ -16,6 +18,7 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
     public function __construct(
         private Wallet $model,
         private LedgerEntry $ledgerEntry,
+        private RustLedgerBridge $ledgerBridge,
     ) {}
 
     public function findByUserIdForUpdate(int $userId): ?Wallet
@@ -63,7 +66,12 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
             ? $wallet->balance_cents + $amountCents
             : $wallet->balance_cents - $amountCents;
 
+        $entryHash = $this->ledgerBridge->computeEntryHash(
+            $wallet->id, $type, $amountCents, $balanceAfter, $wallet->last_entry_hash,
+        );
+
         $wallet->balance_cents = $balanceAfter;
+        $wallet->last_entry_hash = $entryHash;
         $wallet->save();
 
         return $this->ledgerEntry->newQuery()->create([
@@ -74,6 +82,7 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
             'amount_cents' => $amountCents,
             'balance_after_cents' => $balanceAfter,
             'description' => $description,
+            'entry_hash' => $entryHash,
         ]);
     }
 
@@ -93,9 +102,14 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
 
         // Subselect correlacionado: saldo gravado e soma do ledger saem da mesma instrução,
         // evitando falso positivo com transferência concluída entre duas leituras.
+        $lastEntryId = $this->ledgerEntry->newQuery()->toBase()
+            ->selectRaw('MAX(id)')
+            ->whereColumn('ledger_entries.wallet_id', 'wallets.id');
+
         $this->model->newQuery()->toBase()
-            ->select(['wallets.id', 'wallets.user_id', 'wallets.balance_cents'])
+            ->select(['wallets.id', 'wallets.user_id', 'wallets.balance_cents', 'wallets.last_entry_hash'])
             ->selectSub($ledgerBalance, 'ledger_balance_cents')
+            ->selectSub($lastEntryId, 'last_entry_id')
             ->chunkById($chunkSize, function (Collection $rows) use ($callback): void {
                 $snapshots = [];
                 foreach ($rows as $row) {
@@ -104,10 +118,34 @@ final readonly class EloquentWalletRepository implements WalletRepositoryInterfa
                         userId: (int) $row->user_id,
                         storedBalanceCents: (int) $row->balance_cents,
                         ledgerBalanceCents: (int) $row->ledger_balance_cents,
+                        lastEntryId: $row->last_entry_id === null ? null : (int) $row->last_entry_id,
+                        lastEntryHash: $row->last_entry_hash === null ? null : (string) $row->last_entry_hash,
                     );
                 }
 
                 $callback($snapshots);
             }, 'wallets.id', 'id');
+    }
+
+    public function chunkLedgerChain(int $walletId, int $upToEntryId, int $chunkSize, callable $callback): void
+    {
+        $this->ledgerEntry->newQuery()->toBase()
+            ->select(['id', 'type', 'amount_cents', 'balance_after_cents', 'entry_hash'])
+            ->where('wallet_id', $walletId)
+            ->where('id', '<=', $upToEntryId)
+            ->chunkById($chunkSize, function (Collection $rows) use ($callback): bool {
+                $entries = [];
+                foreach ($rows as $row) {
+                    $entries[] = new LedgerChainEntryDTO(
+                        id: (int) $row->id,
+                        type: EntryType::from((string) $row->type),
+                        amountCents: (int) $row->amount_cents,
+                        balanceAfterCents: (int) $row->balance_after_cents,
+                        entryHash: $row->entry_hash === null ? null : (string) $row->entry_hash,
+                    );
+                }
+
+                return $callback($entries);
+            });
     }
 }

@@ -21,6 +21,7 @@ use LogicException;
     'amount_cents',
     'balance_after_cents',
     'description',
+    'entry_hash',
 ])]
 class LedgerEntry extends Model
 {

@@ -36,6 +36,7 @@ Nada de arquivos genéricos na raiz das camadas: tudo em subpastas por domínio 
 | Exception | `app/Exceptions/<Dominio>/` | Exceções de domínio (`DomainException`) mapeadas para HTTP em `bootstrap/app.php` |
 | Job | `app/Jobs/<Dominio>/` | Jobs de fila que só delegam ao Service (ex.: `ReconcileWalletsJob`, `ShouldBeUnique`) |
 | Command | `app/Console/Commands/<Dominio>/` | Comandos Artisan finos sobre Services; agendamentos em `routes/console.php` |
+| Ponte nativa | `app/Services/Rust/` | Wrappers FFI `final readonly` com fallback PHP (ex.: `RustLedgerBridge`) |
 | Middleware | `app/Http/Middleware/` | Middlewares globais registrados em `bootstrap/app.php` (ex.: Security Headers) |
 
 Ledger financeiro: `LedgerEntry` é imutável em duas camadas: Eloquent (update/delete lançam
@@ -57,6 +58,24 @@ Reconciliação diária (02:00, `finance:reconcile-wallets`): compara `wallets.b
 do ledger na mesma instrução SQL; divergências disparam `WalletDiscrepancyDetected` e log `critical`.
 Use `php artisan finance:reconcile-wallets --sync` para auditar na hora (exit code 1 se divergir).
 
+Cadeia de hash (tamper-evidence): cada `LedgerEntry` grava `entry_hash` = HMAC-SHA256(`LEDGER_HMAC_KEY`,
+`"LEDGERv1" | wallet_id i64 BE | type u8 (1=credit, 2=debit) | amount u64 BE | balance_after i64 BE |
+previous_hash[32]`), gênese = 32 bytes zero; a carteira ancora a ponta em `wallets.last_entry_hash`.
+O hash é calculado só em `appendLedgerEntry()`. A reconciliação reverifica a cadeia de cada carteira em
+chunks até o `last_entry_id` lido no mesmo SELECT do saldo; violações (`ChainVerificationStatus`:
+`hash_mismatch`, `balance_mismatch`, `missing_hash`, `anchor_mismatch`) disparam
+`LedgerChainViolationDetected` e log `critical`. Não cobre `description`/`reference_id`. Trocar a chave
+invalida as cadeias existentes. `LEDGER_HMAC_KEY` é obrigatória (aceita prefixo `base64:`).
+
+Motor Rust (`rust/ledger_engine/`, std only, sem dependências): `cdylib` com `compute_entry_hash`,
+`verify_ledger_batch` e `ledger_engine_abi_version` (ABI 1). Build: `cargo build --release` (gera
+`target/release/libledger_engine.so`, ignorado no git; o CI/deploy precisa compilá-lo). O
+`App\Services\Rust\RustLedgerBridge` carrega a lib via FFI e cai no fallback PHP (`hash_hmac`,
+byte-idêntico) se a extensão, o arquivo ou a versão de ABI faltarem. Com `ffi.enable=preload` (padrão)
+FFI só funciona no CLI (filas, scheduler, artisan); no FPM roda o fallback. Config em `config/finance.php`
+(`LEDGER_ENGINE_NATIVE`, `LEDGER_ENGINE_PATH`). Os métodos FFI são tipados para o PHPStan em
+`stubs/ffi_ledger_engine.stub`; qualquer função nova no `CDEF` precisa ser declarada lá.
+
 Regras de entrada: proibido `$request->all()` e arrays crus entre camadas. Models contêm apenas
 configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nenhuma regra de negócio.
 
@@ -66,6 +85,7 @@ configuração (`#[Fillable]`, `#[Hidden]`), `casts()` e relacionamentos — nen
 ./vendor/bin/phpstan analyse   # Larastan, level 8, paths: app/
 ./vendor/bin/pint              # formatação (preset Laravel)
 php artisan test               # suíte completa
+(cd rust/ledger_engine && cargo test --offline && cargo build --release)
 ```
 
 ## Instalação offline do PHPStan (Composer com 403 do GitHub)

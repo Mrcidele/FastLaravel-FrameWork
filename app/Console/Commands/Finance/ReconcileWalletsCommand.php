@@ -29,21 +29,33 @@ final class ReconcileWalletsCommand extends Command
 
         $report = $service->execute();
 
-        $this->components->info("Carteiras auditadas: {$report->auditedCount}");
+        $this->components->info("Carteiras auditadas: {$report->auditedCount} (motor: {$report->engine})");
 
-        if ($report->discrepanciesCount === 0) {
+        if ($report->isClean()) {
             $this->components->info('Nenhuma divergência encontrada.');
 
             return self::SUCCESS;
         }
 
-        $this->components->error("Divergências encontradas: {$report->discrepanciesCount}");
-        $this->table(
-            ['wallet_id', 'user_id', 'saldo gravado', 'saldo do ledger', 'diferença'],
-            array_map(static fn ($s): array => [
-                $s->walletId, $s->userId, $s->storedBalanceCents, $s->ledgerBalanceCents, $s->differenceCents(),
-            ], $report->discrepancies),
-        );
+        if ($report->discrepanciesCount > 0) {
+            $this->components->error("Divergências encontradas: {$report->discrepanciesCount}");
+            $this->table(
+                ['wallet_id', 'user_id', 'saldo gravado', 'saldo do ledger', 'diferença'],
+                array_map(static fn ($s): array => [
+                    $s->walletId, $s->userId, $s->storedBalanceCents, $s->ledgerBalanceCents, $s->differenceCents(),
+                ], $report->discrepancies),
+            );
+        }
+
+        if ($report->chainViolationsCount > 0) {
+            $this->components->error("Cadeias de hash violadas: {$report->chainViolationsCount}");
+            $this->table(
+                ['wallet_id', 'user_id', 'violação', 'lançamento'],
+                array_map(static fn ($v): array => [
+                    $v->walletId, $v->userId, $v->status->value, $v->entryId ?? '-',
+                ], $report->chainViolations),
+            );
+        }
 
         return self::FAILURE;
     }

@@ -11,6 +11,8 @@ final readonly class WalletBalanceSnapshotDTO
         public int $userId,
         public int $storedBalanceCents,
         public int $ledgerBalanceCents,
+        public ?int $lastEntryId = null,
+        public ?string $lastEntryHash = null,
     ) {}
 
     public function differenceCents(): int
